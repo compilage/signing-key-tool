@@ -1,0 +1,7 @@
+# Never commit signing keys or files that hold their passwords
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+keystore.properties
