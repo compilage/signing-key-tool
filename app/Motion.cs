@@ -74,9 +74,20 @@ namespace SigningKeyTool
             MoveOf(element).BeginAnimation(TranslateTransform.XProperty, shake);
         }
 
-        public static void SlideTo(FrameworkElement element, double y)
+        public static void SlideTo(FrameworkElement element, double y, double height)
         {
-            Animate(MoveOf(element), TranslateTransform.YProperty, null, y, 320, 0, Smooth);
+            Animate(MoveOf(element), TranslateTransform.YProperty, null, y, 260, 0, Smooth);
+            Animate(element, FrameworkElement.HeightProperty, element.ActualHeight, height, 260, 0, Smooth);
+        }
+
+        /// <summary>Slides a panel open to the given height, or closed.</summary>
+        public static void Expand(FrameworkElement panel, bool open, double height)
+        {
+            double from = panel.Visibility == Visibility.Visible ? panel.ActualHeight : 0;
+            panel.Visibility = Visibility.Visible;
+            // Once closed it is hidden completely, so the keyboard skips it.
+            Animate(panel, FrameworkElement.HeightProperty, from, open ? height : 0, 260, 0, Smooth,
+                () => { if (panel.Height < 1) panel.Visibility = Visibility.Collapsed; });
         }
 
         public static void Spin(FrameworkElement element, bool on)
@@ -104,12 +115,13 @@ namespace SigningKeyTool
             Animate(scale, ScaleTransform.ScaleYProperty, from, to, milliseconds, 0, ease);
         }
 
-        private static void Animate(IAnimatable target, DependencyProperty property, double? from, double to, int milliseconds, int delay, IEasingFunction ease)
+        private static void Animate(IAnimatable target, DependencyProperty property, double? from, double to, int milliseconds, int delay, IEasingFunction ease, Action done = null)
         {
             if (!Enabled)
             {
                 target.BeginAnimation(property, null);
                 ((DependencyObject)target).SetValue(property, to);
+                if (done != null) done();
                 return;
             }
             var animation = new DoubleAnimationUsingKeyFrames();
@@ -117,6 +129,7 @@ namespace SigningKeyTool
             if (from != null) animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(from.Value, KeyTime.FromTimeSpan(TimeSpan.Zero)));
             if (from != null && delay > 0) animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(from.Value, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay))));
             animation.KeyFrames.Add(new EasingDoubleKeyFrame(to, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay + milliseconds)), ease));
+            if (done != null) animation.Completed += delegate { done(); };
             target.BeginAnimation(property, animation);
         }
 

@@ -1,5 +1,4 @@
-// Keystore checks, password changes and alias renames, done through Java's keytool.
-// Checks and password changes mirror verify-keystore.ps1 and change-keystore-password.ps1.
+// Keystore checks, comparisons and updates, done through Java's keytool.
 // Note: built with the compiler included in Windows, which supports C# 5 only.
 using System;
 using System.Collections.Generic;
@@ -19,19 +18,82 @@ namespace SigningKeyTool
 
     public enum KeyPasswordState { SameAsKeystore, OwnPasswordValid, OwnPasswordWrong, OwnPasswordMissing }
 
+    /// <summary>Result of letting a private key make a signature and checking it against the key's certificate.</summary>
+    public enum KeyTest { NotTested, Passed, Failed }
+
     public class KeyEntry
     {
         public string Alias, Type, Expiry, Sha1, Sha256;
         public string CertificateChain;     // SHA-256 of every certificate, used to prove nothing was lost
         public KeyPasswordState PasswordState;
         public string Password;             // the password that unlocks this key, when known
+        public string SigningRequest;       // signed by the private key; made while unlocking it
+        public KeyTest Test;
 
         public bool IsPrivateKey { get { return Type == "PrivateKeyEntry"; } }
         public bool IsUnlocked { get { return Password != null; } }
+        public KeyEntry Clone() { return (KeyEntry)MemberwiseClone(); }
+    }
+
+    /// <summary>Two keys shown next to each other. One side is null if the other file has no key left to show.</summary>
+    public class KeyMatch
+    {
+        public KeyEntry First, Second;
+        public bool IsSame { get { return First != null && Second != null && First.Sha256 == Second.Sha256; } }
+    }
+
+    public class KeystoreComparison
+    {
+        public readonly string FirstPath, SecondPath;
+        public readonly List<KeyMatch> Matches = new List<KeyMatch>();
+
+        private IEnumerable<KeyEntry> Keys { get { return Matches.SelectMany(m => new[] { m.First, m.Second }).Where(k => k != null); } }
+        public int SameCount { get { return Matches.Count(m => m.IsSame); } }
+        public bool AllSame { get { return SameCount == Matches.Count; } }
+        public bool AllTested { get { return Keys.All(k => k.Test == KeyTest.Passed); } }
+        public bool AnyBroken { get { return Keys.Any(k => k.Test == KeyTest.Failed); } }
+
+        public KeystoreComparison(string firstPath, List<KeyEntry> first, string secondPath, List<KeyEntry> second)
+        {
+            FirstPath = firstPath;
+            SecondPath = secondPath;
+            List<KeyEntry> firstLeft = first.ToList(), secondLeft = second.ToList();
+
+            // Keys with the same certificate belong together, first those that also have the same alias.
+            // A file can hold the same key under two aliases, so a key may be matched twice.
+            foreach (KeyEntry key in first.OrderByDescending(k => second.Any(s => s.Alias == k.Alias && s.Sha256 == k.Sha256)))
+            {
+                KeyEntry match = second.Where(k => k.Sha256 == key.Sha256)
+                    .OrderByDescending(k => secondLeft.Contains(k)).ThenByDescending(k => k.Alias == key.Alias).FirstOrDefault();
+                if (match == null) continue;
+                Matches.Add(new KeyMatch { First = key, Second = match });
+                firstLeft.Remove(key);
+                secondLeft.Remove(match);
+            }
+            foreach (KeyEntry key in secondLeft.ToList())
+            {
+                KeyEntry match = first.FirstOrDefault(k => k.Sha256 == key.Sha256);
+                if (match == null) continue;
+                Matches.Add(new KeyMatch { First = match, Second = key });
+                secondLeft.Remove(key);
+            }
+            // What is left has no counterpart; show it side by side as different.
+            for (int i = 0; i < Math.Max(firstLeft.Count, secondLeft.Count); i++)
+                Matches.Add(new KeyMatch { First = firstLeft.ElementAtOrDefault(i), Second = secondLeft.ElementAtOrDefault(i) });
+        }
+    }
+
+    public class UpdateResult
+    {
+        public string UpdatedPath, Alias;       // Alias is the changed key's alias before the update, if one key was changed
+        public KeystoreComparison Comparison;   // the original file against the updated one
     }
 
     public class KeystoreService
     {
+        public const string Pkcs12KeyPasswordNote =
+            "This is a PKCS12 keystore, where the key password is always the same as the keystore password. Use Update > Password to change both.";
+
         private const int KeytoolTimeoutMs = 60000;
         private readonly string keytool;
 
@@ -46,7 +108,27 @@ namespace SigningKeyTool
         public static bool IsAvailable { get { return FindKeytool() != null; } }
 
         public static string TempPathFor(string path) { return AddSuffix(path, "_temp"); }
-        public static string UpdatedPathFor(string path) { return AddSuffix(path, "_updated"); }
+
+        /// <summary>key.jks becomes key_updated.jks, then key_updated_2.jks, key_updated_3.jks and so on.</summary>
+        public static string UpdatedPathFor(string path)
+        {
+            Match earlier = Regex.Match(Path.GetFileNameWithoutExtension(path), @"\A(.+_updated)(?:_(\d{1,4}))?\z");
+            if (!earlier.Success) return AddSuffix(path, "_updated");
+            int number = earlier.Groups[2].Success ? int.Parse(earlier.Groups[2].Value) + 1 : 2;
+            return Path.Combine(Path.GetDirectoryName(path), earlier.Groups[1].Value + "_" + number + Path.GetExtension(path));
+        }
+
+        /// <summary>Whether the file is a PKCS12 keystore, where the keystore and its keys share one password. False if unreadable.</summary>
+        public static bool IsPkcs12(string path)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using (FileStream file = File.OpenRead(path)) return file.ReadByte() == 0x30;   // JKS files start with FE ED
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
 
         /// <summary>Returns what is wrong with the new password, or null if it is fine.</summary>
         public static string CheckNewPassword(string newPassword, string repeated, string oldPassword)
@@ -76,13 +158,92 @@ namespace SigningKeyTool
         }
 
         /// <summary>
-        /// Applies the changes to a "_temp" copy of the keystore, verifies the copy, then renames it to
-        /// "_updated". The original is only read. Returns the updated file's path.
-        /// newPassword (null = keep) is set on the keystore and on every key in it. newAlias (null = keep)
-        /// is given to the key named alias, which may be null when the keystore has only one key.
+        /// Compares the signing keys of two keystores. Every key that can be unlocked is also tested by making a
+        /// signature with it, so a private key that does not belong to its certificate is noticed.
         /// </summary>
-        public string SaveChanges(string path, string storePassword, string keyPassword,
-            string newPassword, string alias, string newAlias, bool replaceExisting)
+        public KeystoreComparison Compare(string firstPath, string firstPassword, string firstKeyPassword,
+            string secondPath, string secondPassword, string secondKeyPassword)
+        {
+            List<KeyEntry> first = OpenForComparison("First file", firstPath, firstPassword, firstKeyPassword);
+            List<KeyEntry> second = OpenForComparison("Second file", secondPath, secondPassword, secondKeyPassword);
+            return new KeystoreComparison(firstPath, first, secondPath, second);
+        }
+
+        private List<KeyEntry> OpenForComparison(string name, string path, string storePassword, string keyPassword)
+        {
+            try
+            {
+                List<KeyEntry> keys = Verify(path, storePassword, keyPassword);
+                if (keys.Count == 0) throw new KeystoreException("This keystore has no private key, so it cannot sign apps.");
+                TestKeys(keys);
+                return keys;
+            }
+            catch (KeystoreException ex) { throw new KeystoreException(name + ": " + ex.Message); }
+        }
+
+        // --- Updates. Each one changes a single thing and saves the result as a new file. ---
+
+        /// <summary>Changes the keystore password. In a PKCS12 file the key password changes with it.</summary>
+        public UpdateResult ChangeStorePassword(string path, string storePassword, string keyPassword, string newPassword, bool replaceExisting)
+        {
+            return Update(path, storePassword, keyPassword, replaceExisting, draft =>
+            {
+                RequireOk("Changing the keystore password failed: ", Run(
+                    new[] { "-storepasswd", "-keystore", draft.Path, "-storepass:env", "KS_STORE", "-new:env", "KS_NEW" },
+                    new Dictionary<string, string> { { "KS_STORE", storePassword }, { "KS_NEW", newPassword } }));
+                draft.StorePassword = newPassword;
+                if (draft.IsPkcs12) foreach (KeyEntry key in draft.Keys) key.Password = newPassword;
+            });
+        }
+
+        /// <summary>Changes the password of one key. alias may be null when the keystore has only one key.</summary>
+        public UpdateResult ChangeKeyPassword(string path, string storePassword, string keyPassword, string alias, string newKeyPassword, bool replaceExisting)
+        {
+            return Update(path, storePassword, keyPassword, replaceExisting, draft =>
+            {
+                if (draft.IsPkcs12) throw new KeystoreException(Pkcs12KeyPasswordNote);
+                KeyEntry key = FindKey(draft, alias);
+                string oldKeyPassword = key.Password;
+                if (oldKeyPassword == newKeyPassword) throw new KeystoreException("The new password is the same as the current one.");
+                RequireOk("Changing the password of key '" + key.Alias + "' failed: ", Run(
+                    new[] { "-keypasswd", "-alias", key.Alias, "-keystore", draft.Path,
+                            "-storepass:env", "KS_STORE", "-keypass:env", "KS_KEY", "-new:env", "KS_NEW" },
+                    new Dictionary<string, string> { { "KS_STORE", storePassword }, { "KS_KEY", oldKeyPassword }, { "KS_NEW", newKeyPassword } }));
+                if (Unlock(draft.Path, key.Alias, storePassword, oldKeyPassword) != null)
+                    throw new KeystoreException("The old key password still unlocks the changed copy.");
+                key.Password = newKeyPassword;
+            });
+        }
+
+        /// <summary>Renames one key. alias may be null when the keystore has only one key.</summary>
+        public UpdateResult RenameAlias(string path, string storePassword, string keyPassword, string alias, string newAlias, bool replaceExisting)
+        {
+            return Update(path, storePassword, keyPassword, replaceExisting, draft =>
+            {
+                KeyEntry key = FindKey(draft, alias);
+                string name = newAlias.ToLowerInvariant();      // Java keystores store aliases in lowercase
+                if (key.Alias == name) throw new KeystoreException("The new alias is the same as the current one (upper and lower case do not matter).");
+                if (draft.Entries.Any(e => e.Alias == name)) throw new KeystoreException("This file already has an entry named '" + name + "'.");
+                RequireOk("Renaming key '" + key.Alias + "' failed: ", Run(
+                    new[] { "-changealias", "-alias", key.Alias, "-destalias", name, "-keystore", draft.Path,
+                            "-storepass:env", "KS_STORE", "-keypass:env", "KS_KEY" },
+                    new Dictionary<string, string> { { "KS_STORE", storePassword }, { "KS_KEY", key.Password } }));
+                key.Alias = name;
+            });
+        }
+
+        // The working copy. Its entries and passwords describe what the file should contain after the change.
+        private class Draft
+        {
+            public string Path, StorePassword, ChangedAlias;
+            public bool IsPkcs12;
+            public List<KeyEntry> Entries;
+            public IEnumerable<KeyEntry> Keys { get { return Entries.Where(e => e.IsPrivateKey); } }
+        }
+
+        // Applies a change to a "_temp" copy, verifies it, compares its signature with the original, then renames
+        // it to "_updated". The original is only read.
+        private UpdateResult Update(string path, string storePassword, string keyPassword, bool replaceExisting, Action<Draft> change)
         {
             string temp = TempPathFor(path);
             string updated = UpdatedPathFor(path);
@@ -94,16 +255,24 @@ namespace SigningKeyTool
                 File.SetAttributes(temp, FileAttributes.Normal);
                 if (HashOf(temp) != HashOf(path)) throw new KeystoreException("The temp copy does not match the original file.");
 
-                List<KeyEntry> entries = OpenAndUnlock(temp, storePassword, keyPassword);
-                bool isPkcs12 = IsPkcs12(temp);
-                RequireChangeable(entries, isPkcs12);
-                if (newAlias != null) RenameKey(temp, entries, alias, newAlias, storePassword);
-                if (newPassword != null) SetPasswords(temp, entries, isPkcs12, storePassword, newPassword);
-                RequireChanged(temp, entries, storePassword, newPassword);
+                var draft = new Draft
+                {
+                    Path = temp, StorePassword = storePassword, IsPkcs12 = IsPkcs12(temp), Entries = OpenAndUnlock(temp, storePassword, keyPassword)
+                };
+                RequireChangeable(draft);
+                List<KeyEntry> before = draft.Keys.Select(k => k.Clone()).ToList();
+                change(draft);
+                List<KeyEntry> after = RequireChanged(draft, storePassword);
+
+                TestKeys(before);
+                TestKeys(after);
+                var comparison = new KeystoreComparison(path, before, updated, after);
+                if (!comparison.AllSame || comparison.AnyBroken)
+                    throw new KeystoreException("The changed copy does not have the same signature as the original.");
 
                 if (File.Exists(updated) && replaceExisting) File.Replace(temp, updated, null);
                 else File.Move(temp, updated);
-                return updated;
+                return new UpdateResult { UpdatedPath = updated, Alias = draft.ChangedAlias, Comparison = comparison };
             }
             finally
             {
@@ -111,109 +280,52 @@ namespace SigningKeyTool
             }
         }
 
-        private List<KeyEntry> OpenAndUnlock(string path, string storePassword, string keyPassword)
+        // Keys that stay locked are allowed as long as another key can be used; they are carried over untouched.
+        private static void RequireChangeable(Draft draft)
         {
-            KeytoolResult list = List(path, storePassword);
-            if (!list.Ok)
-            {
-                if (list.Output.Contains("password was incorrect")) throw new KeystoreException("The keystore password is wrong.");
-                throw new KeystoreException("Could not read this file as a keystore, so the password was not checked.\r\n" + list.Error);
-            }
-
-            List<KeyEntry> entries = ParseEntries(list.Output);
-            foreach (KeyEntry key in entries.Where(e => e.IsPrivateKey))
-            {
-                if (Unlocks(path, key.Alias, storePassword, storePassword))
-                {
-                    key.PasswordState = KeyPasswordState.SameAsKeystore;
-                    key.Password = storePassword;
-                }
-                else if (string.IsNullOrEmpty(keyPassword))
-                {
-                    key.PasswordState = KeyPasswordState.OwnPasswordMissing;
-                }
-                else if (Unlocks(path, key.Alias, storePassword, keyPassword))
-                {
-                    key.PasswordState = KeyPasswordState.OwnPasswordValid;
-                    key.Password = keyPassword;
-                }
-                else
-                {
-                    key.PasswordState = KeyPasswordState.OwnPasswordWrong;
-                }
-            }
-            return entries;
-        }
-
-        private static void RequireChangeable(List<KeyEntry> entries, bool isPkcs12)
-        {
-            if (!entries.Any(e => e.IsPrivateKey))
+            if (!draft.Keys.Any())
                 throw new KeystoreException("This keystore has no private key, so it is not an app signing key.");
-            if (entries.Any(e => !e.IsPrivateKey && e.Type != "trustedCertEntry"))
+            if (draft.Entries.Any(e => !e.IsPrivateKey && e.Type != "trustedCertEntry"))
                 throw new KeystoreException("This keystore holds other kinds of secrets that this app cannot safely change.");
-
-            foreach (KeyEntry key in entries.Where(e => e.IsPrivateKey))
-            {
-                if (isPkcs12 && key.PasswordState != KeyPasswordState.SameAsKeystore)
-                    throw new KeystoreException("Key '" + key.Alias + "' has a separate password inside a PKCS12 file, which keytool cannot change.");
-                if (key.PasswordState == KeyPasswordState.OwnPasswordMissing)
-                    throw new KeystoreException("Key '" + key.Alias + "' has its own password. Enter it in the \"Key password\" box.");
-                if (key.PasswordState == KeyPasswordState.OwnPasswordWrong)
-                    throw new KeystoreException("The key password for '" + key.Alias + "' is wrong.");
-            }
+            KeyEntry separate = draft.Keys.FirstOrDefault(k => k.PasswordState != KeyPasswordState.SameAsKeystore);
+            if (draft.IsPkcs12 && separate != null)
+                throw new KeystoreException("Key '" + separate.Alias + "' has a separate password inside a PKCS12 file, which keytool cannot change.");
+            // A key password that fits one key is fine; one that fits none is a mistake.
+            KeyEntry wrong = draft.Keys.FirstOrDefault(k => k.PasswordState == KeyPasswordState.OwnPasswordWrong);
+            if (wrong != null && draft.Keys.All(k => k.PasswordState != KeyPasswordState.OwnPasswordValid))
+                throw new KeystoreException("The key password for '" + wrong.Alias + "' is wrong.");
+            if (draft.Keys.All(k => !k.IsUnlocked)) throw LockedKey(draft.Keys.First());
         }
 
-        // Also updates the entry in the list, so later steps and the final check expect the new alias.
-        private void RenameKey(string path, List<KeyEntry> entries, string alias, string newAlias, string storePassword)
+        private static KeystoreException LockedKey(KeyEntry key)
         {
-            List<KeyEntry> matches = entries.Where(e => e.IsPrivateKey && (alias == null || e.Alias == alias)).ToList();
-            if (matches.Count > 1) throw new KeystoreException("This file has several keys. Click Verify, then choose which one to rename.");
+            return new KeystoreException("Key '" + key.Alias + "' has its own password. Enter it in the \"Key password\" box.");
+        }
+
+        private static KeyEntry FindKey(Draft draft, string alias)
+        {
+            List<KeyEntry> matches = draft.Keys.Where(k => alias == null || k.Alias == alias).ToList();
+            if (matches.Count > 1) throw new KeystoreException("This file has several keys. Click Verify, then choose one.");
             if (matches.Count == 0) throw new KeystoreException("The key '" + alias + "' was not found in this file.");
-            KeyEntry key = matches[0];
-
-            newAlias = newAlias.ToLowerInvariant();     // Java keystores store aliases in lowercase
-            if (key.Alias == newAlias) throw new KeystoreException("The new alias is the same as the current one (upper and lower case do not matter).");
-            if (entries.Any(e => e.Alias == newAlias)) throw new KeystoreException("This file already has an entry named '" + newAlias + "'.");
-
-            KeytoolResult result = Run(
-                new[] { "-changealias", "-alias", key.Alias, "-destalias", newAlias, "-keystore", path,
-                        "-storepass:env", "KS_STORE", "-keypass:env", "KS_KEY" },
-                new Dictionary<string, string> { { "KS_STORE", storePassword }, { "KS_KEY", key.Password } });
-            if (!result.Ok) throw new KeystoreException("Renaming key '" + key.Alias + "' failed: " + result.Error);
-            key.Alias = newAlias;
+            if (!matches[0].IsUnlocked) throw LockedKey(matches[0]);
+            draft.ChangedAlias = matches[0].Alias;
+            return matches[0];
         }
 
-        private void SetPasswords(string path, List<KeyEntry> entries, bool isPkcs12, string oldPassword, string newPassword)
+        // Reads the changed copy again and returns its keys. Throws if anything is not as the draft describes it.
+        private List<KeyEntry> RequireChanged(Draft draft, string oldStorePassword)
         {
-            KeytoolResult result = Run(
-                new[] { "-storepasswd", "-keystore", path, "-storepass:env", "KS_STORE", "-new:env", "KS_NEW" },
-                new Dictionary<string, string> { { "KS_STORE", oldPassword }, { "KS_NEW", newPassword } });
-            if (!result.Ok) throw new KeystoreException("Changing the keystore password failed: " + result.Error);
+            RequireOk("The password does not open the changed copy: ", List(draft.Path, draft.StorePassword));
+            if (draft.StorePassword != oldStorePassword && List(draft.Path, oldStorePassword).Ok)
+                throw new KeystoreException("The old password still opens the changed copy.");
 
-            // PKCS12 keys follow the keystore password; JKS keys must be changed one by one.
-            if (isPkcs12) return;
-            foreach (KeyEntry key in entries.Where(e => e.IsPrivateKey && e.Password != newPassword))
-            {
-                result = Run(
-                    new[] { "-keypasswd", "-alias", key.Alias, "-keystore", path,
-                            "-storepass:env", "KS_STORE", "-keypass:env", "KS_KEY", "-new:env", "KS_NEW" },
-                    new Dictionary<string, string> { { "KS_STORE", newPassword }, { "KS_KEY", key.Password }, { "KS_NEW", newPassword } });
-                if (!result.Ok) throw new KeystoreException("Changing the password of key '" + key.Alias + "' failed: " + result.Error);
-            }
-        }
-
-        private void RequireChanged(string path, List<KeyEntry> expectedEntries, string oldPassword, string newPassword)
-        {
-            string storePassword = newPassword ?? oldPassword;
-            KeytoolResult list = List(path, storePassword);
-            if (!list.Ok) throw new KeystoreException("The password does not open the changed copy: " + list.Error);
-            if (newPassword != null && List(path, oldPassword).Ok) throw new KeystoreException("The old password still opens the changed copy.");
-            if (Describe(ParseEntries(list.Output)) != Describe(expectedEntries))
-                throw new KeystoreException("The changed copy does not contain the expected keys.");
-
-            foreach (KeyEntry key in expectedEntries.Where(e => e.IsPrivateKey))
-                if (!Unlocks(path, key.Alias, storePassword, newPassword ?? key.Password))
+            string[] keyPasswords = draft.Keys.Where(k => k.IsUnlocked).Select(k => k.Password).Distinct().ToArray();
+            List<KeyEntry> after = OpenAndUnlock(draft.Path, draft.StorePassword, keyPasswords);
+            if (Describe(after) != Describe(draft.Entries)) throw new KeystoreException("The changed copy does not contain the expected keys.");
+            foreach (KeyEntry key in draft.Keys.Where(k => k.IsUnlocked))
+                if (after.First(e => e.Alias == key.Alias).Password != key.Password)
                     throw new KeystoreException("The password does not unlock key '" + key.Alias + "' in the changed copy.");
+            return after.Where(e => e.IsPrivateKey).ToList();
         }
 
         private static string Describe(IEnumerable<KeyEntry> entries)
@@ -222,21 +334,65 @@ namespace SigningKeyTool
                 .OrderBy(s => s, StringComparer.Ordinal));
         }
 
+        // --- Reading keystores ---
+
+        // Every key is tried with the keystore password first, then with each of the key passwords.
+        private List<KeyEntry> OpenAndUnlock(string path, string storePassword, params string[] keyPasswords)
+        {
+            KeytoolResult list = List(path, storePassword);
+            if (!list.Ok)
+            {
+                if (list.Output.Contains("password was incorrect")) throw new KeystoreException("The keystore password is wrong.");
+                throw new KeystoreException("Could not read this file as a keystore, so the password was not checked.\r\n" + list.Error);
+            }
+
+            string[] candidates = keyPasswords.Where(p => !string.IsNullOrEmpty(p) && p != storePassword).ToArray();
+            List<KeyEntry> entries = ParseEntries(list.Output);
+            foreach (KeyEntry key in entries.Where(e => e.IsPrivateKey))
+            {
+                key.PasswordState = candidates.Length == 0 ? KeyPasswordState.OwnPasswordMissing : KeyPasswordState.OwnPasswordWrong;
+                foreach (string password in new[] { storePassword }.Concat(candidates))
+                {
+                    key.SigningRequest = Unlock(path, key.Alias, storePassword, password);
+                    if (key.SigningRequest == null) continue;
+                    key.Password = password;
+                    key.PasswordState = password == storePassword ? KeyPasswordState.SameAsKeystore : KeyPasswordState.OwnPasswordValid;
+                    break;
+                }
+            }
+            return entries;
+        }
+
         private KeytoolResult List(string path, string storePassword)
         {
             return Run(new[] { "-list", "-v", "-keystore", path, "-storepass:env", "KS_STORE" },
                 new Dictionary<string, string> { { "KS_STORE", storePassword } });
         }
 
-        // Creating a signing request (output discarded) forces keytool to unlock the private key.
-        private bool Unlocks(string path, string alias, string storePassword, string keyPassword)
+        // Creating a signing request forces keytool to unlock the private key and sign with it.
+        // Returns the request, or null if the key password is wrong.
+        private string Unlock(string path, string alias, string storePassword, string keyPassword)
         {
             KeytoolResult result = Run(
                 new[] { "-certreq", "-alias", alias, "-keystore", path, "-storepass:env", "KS_STORE", "-keypass:env", "KS_KEY" },
                 new Dictionary<string, string> { { "KS_STORE", storePassword }, { "KS_KEY", keyPassword } });
-            if (result.Ok) return true;
-            if (Regex.IsMatch(result.Output, "Cannot recover key|Get Key failed|UnrecoverableKey")) return false;
+            if (result.Ok) return result.StandardOutput;
+            if (Regex.IsMatch(result.Output, "Cannot recover key|Get Key failed|UnrecoverableKey")) return null;
             throw new KeystoreException("Could not check key '" + alias + "': " + result.Error);
+        }
+
+        // A signing request holds the public key from the certificate and a signature made by the private key.
+        // Reading it back makes keytool check that signature, which only works if the two belong together.
+        private void TestKeys(IEnumerable<KeyEntry> keys)
+        {
+            foreach (KeyEntry key in keys.Where(k => k.IsUnlocked))
+            {
+                // The line break keeps a byte order mark, which .NET may send first, away from the request's first line.
+                KeytoolResult result = Run(new[] { "-printcertreq" }, new Dictionary<string, string>(), "\n" + key.SigningRequest);
+                if (!result.Ok && !Regex.IsMatch(result.Output, "SignatureException|InvalidKeyException"))
+                    throw new KeystoreException("Could not test key '" + key.Alias + "': " + result.Error);
+                key.Test = result.Ok ? KeyTest.Passed : KeyTest.Failed;
+            }
         }
 
         // "keytool -list -v" prints one "Alias name:" section per entry.
@@ -245,16 +401,16 @@ namespace SigningKeyTool
             return Regex.Split(listing, "(?m)^Alias name: ").Skip(1).Select(section => new KeyEntry
             {
                 Alias = section.Split('\n')[0].TrimEnd('\r'),
-                Type = Match(section, @"(?m)^Entry type: (\w+)"),
-                Expiry = Match(section, @"(?m)^Valid from: .*? until: (.+?)\r?$"),
-                Sha1 = Match(section, "SHA1: ([0-9A-F:]+)"),
-                Sha256 = Match(section, "SHA256: ([0-9A-F:]+)"),
+                Type = Find(section, @"(?m)^Entry type: (\w+)"),
+                Expiry = Find(section, @"(?m)^Valid from: .*? until: (.+?)\r?$"),
+                Sha1 = Find(section, "SHA1: ([0-9A-F:]+)"),
+                Sha256 = Find(section, "SHA256: ([0-9A-F:]+)"),
                 CertificateChain = string.Join(",", Regex.Matches(section, "SHA256: ([0-9A-F:]+)")
                     .Cast<Match>().Select(m => m.Groups[1].Value))
             }).ToList();
         }
 
-        private static string Match(string text, string pattern)
+        private static string Find(string text, string pattern)
         {
             return Regex.Match(text, pattern).Groups[1].Value;
         }
@@ -265,17 +421,14 @@ namespace SigningKeyTool
                 Path.GetFileNameWithoutExtension(path) + suffix + Path.GetExtension(path));
         }
 
-        private static bool IsPkcs12(string path)
-        {
-            using (FileStream file = File.OpenRead(path)) return file.ReadByte() == 0x30;   // JKS files start with FE ED
-        }
-
         private static string HashOf(string path)
         {
             using (SHA256 sha = SHA256.Create())
             using (FileStream file = File.OpenRead(path))
                 return BitConverter.ToString(sha.ComputeHash(file));
         }
+
+        // --- Running keytool ---
 
         private static string FindKeytool()
         {
@@ -294,22 +447,31 @@ namespace SigningKeyTool
 
         private class KeytoolResult
         {
-            public bool Ok;
-            public string Output;
+            public int ExitCode;
+            public string StandardOutput, StandardError;
+
+            public bool Ok { get { return ExitCode == 0; } }
+            public string Output { get { return StandardOutput + "\n" + StandardError; } }
 
             public string Error
             {
                 get
                 {
                     string line = Output.Split('\n').FirstOrDefault(l => l.StartsWith("keytool error"));
-                    return (line ?? Output).Trim();
+                    string error = (line ?? Output).Trim();
+                    return error.Length > 0 ? error : "keytool stopped without a message (exit code " + ExitCode + ").";
                 }
             }
         }
 
+        private static void RequireOk(string problem, KeytoolResult result)
+        {
+            if (!result.Ok) throw new KeystoreException(problem + result.Error);
+        }
+
         // Secrets are passed as environment variables of the child process only,
         // so passwords never show up in a process listing.
-        private KeytoolResult Run(string[] arguments, Dictionary<string, string> secrets)
+        private KeytoolResult Run(string[] arguments, Dictionary<string, string> secrets, string input = "")
         {
             var info = new ProcessStartInfo(keytool)
             {
@@ -324,16 +486,17 @@ namespace SigningKeyTool
 
             using (Process process = Process.Start(info))
             {
-                process.StandardInput.Close();
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
+                process.StandardInput.Write(input);
+                process.StandardInput.Close();
                 if (!process.WaitForExit(KeytoolTimeoutMs))
                 {
                     process.Kill();
                     process.WaitForExit();
                     throw new KeystoreException("keytool did not respond.");
                 }
-                return new KeytoolResult { Output = stdout.Result + "\n" + stderr.Result, Ok = process.ExitCode == 0 };
+                return new KeytoolResult { StandardOutput = stdout.Result, StandardError = stderr.Result, ExitCode = process.ExitCode };
             }
         }
 

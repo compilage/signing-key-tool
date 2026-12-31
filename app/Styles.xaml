@@ -252,11 +252,12 @@
     <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="GroupName" Value="Navigation"/>
+    <Setter Property="Padding" Value="16,0"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="RadioButton">
-          <Border Background="Transparent" Padding="16,0">
+          <Border Background="Transparent" Padding="{TemplateBinding Padding}">
             <StackPanel Orientation="Horizontal">
               <TextBlock Style="{StaticResource Icon}" FontSize="19" Width="24" TextAlignment="Center" Text="{TemplateBinding l:Ui.Glyph}"/>
               <ContentPresenter VerticalAlignment="Center" Margin="14,0,0,0"/>
@@ -268,6 +269,41 @@
     <Style.Triggers>
       <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Trigger>
       <Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{DynamicResource OnAccent}"/></Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="NavSubItem" TargetType="RadioButton" BasedOn="{StaticResource NavItem}">
+    <Setter Property="Height" Value="42"/>
+    <Setter Property="FontSize" Value="14.5"/>
+    <Setter Property="Padding" Value="38,0,8,0"/>
+  </Style>
+  <!-- Opens and closes the submenu. Tag is "Active" while one of its screens is open but not visible in the menu. -->
+  <Style x:Key="NavGroup" TargetType="ToggleButton">
+    <Setter Property="Height" Value="48"/>
+    <Setter Property="FontSize" Value="15"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Border Background="Transparent" Padding="16,0">
+            <DockPanel>
+              <TextBlock Style="{StaticResource Icon}" FontSize="19" Width="24" TextAlignment="Center" Text="{TemplateBinding l:Ui.Glyph}"/>
+              <TextBlock x:Name="Arrow" DockPanel.Dock="Right" Style="{StaticResource Icon}" FontSize="12" Text="&#xE70D;"/>
+              <ContentPresenter VerticalAlignment="Center" Margin="14,0,0,0"/>
+            </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="Text" Value="&#xE70E;"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Trigger>
+      <Trigger Property="Tag" Value="Active"><Setter Property="Foreground" Value="{DynamicResource OnAccent}"/></Trigger>
     </Style.Triggers>
   </Style>
 

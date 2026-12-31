@@ -1,6 +1,6 @@
 # Signing Key Tool
 
-A small Windows app for Android developers. It checks whether the password of an app signing key is correct, changes the password, and renames the key alias. Everything happens on your own PC, and your original key file is never modified.
+A small Windows app for Android developers. It checks whether the password of an app signing key is correct, compares two keystores, changes passwords, and renames the key alias. Everything happens on your own PC, and your original key file is never modified.
 
 ![Dashboard in dark mode](docs/images/dashboard-dark.png)
 
@@ -8,17 +8,18 @@ A small Windows app for Android developers. It checks whether the password of an
 
 - **Verify a password** for the keystore and for each key inside it.
 - **See key details:** alias, expiry date, and SHA-1 and SHA-256 fingerprints, each with a copy button.
-- **Change the password** of the keystore and its keys in one step.
-- **Rename a key alias**, on its own or together with a password change.
+- **Compare two keystores** to see whether they hold the same signing key, even if the file type, passwords or aliases differ.
+- **Update one thing at a time:** the keystore password, the password of a single key, or a key alias.
+- **Proof after every update:** the old and the new file are shown side by side, to confirm that the signature is the same.
 - **Safe by design:** changes are made to a copy, verified, and saved as a new file.
 - **Light and dark themes**, starting with your Windows setting.
 - **Two terminal scripts** if you prefer the command line.
 
 It opens `.jks`, `.keystore`, `.p12` and `.pfx` files in JKS or PKCS12 format.
 
-| Verify password | Change key |
+| Compare keys | After an update |
 |---|---|
-| ![Verify password screen](docs/images/verify-dark.png) | ![Change key screen in light mode](docs/images/change-light.png) |
+| ![Compare keys screen in light mode](docs/images/compare-light.png) | ![Update complete screen](docs/images/result-dark.png) |
 
 ## Requirements
 
@@ -56,30 +57,51 @@ The app is built with the C# compiler that is included in Windows, so you don't 
 
 You can compare the fingerprints with the ones in Google Play Console to confirm that you have the right key.
 
-### Change the password or alias
+### Compare two keys
 
-1. Open **Change key**, choose your key file and type the current password.
-2. Fill in a new password, a new alias, or both. If the file holds several keys, click **Verify** first and choose the key to rename.
-3. Click **Save changes**.
+1. Open **Compare keys** and choose both files.
+2. Type the password of each file, and the key password if it is different. Click **Compare**.
+
+| Result | Meaning |
+|---|---|
+| Same signature | Both files hold the same signing key. |
+| Different signature | These are different keys. An app signed with one can't be updated with the other. |
+| Partly the same | The files share a key, but at least one of them also holds another key. |
+| Same certificate | The certificates match, but a private key could not be tested because its password was missing or wrong. |
+| A private key does not belong to its certificate | The file is damaged or was put together wrongly. Don't sign with it. |
+
+The app compares the certificates and also lets each private key make a test signature, which must match its certificate.
+
+### Update a password or alias
+
+Open **Update** in the sidebar and choose what to change:
+
+| Screen | What it changes |
+|---|---|
+| **Password** | The password of the keystore file. In a PKCS12 file, the key password changes with it. |
+| **Key password** | The password of a single key. Only for JKS files, because PKCS12 files use one password for both. |
+| **Alias** | The name of a key. |
+
+Choose your key file, type the current password and fill in the new value. If the file holds several keys, click **Verify** first and choose the key. After saving, the app compares the original with the new file and shows whether they have the same signature.
 
 The result is a new file next to the original:
 
 | File | Contents |
 |---|---|
-| `production_key.jks` | Your original, unchanged, with the old password and alias |
-| `production_key_updated.jks` | The same key with the new password, the new alias, or both |
+| `production_key.jks` | Your original, unchanged |
+| `production_key_updated.jks` | The same key with your change |
 
-If an `_updated` file already exists, the app asks before replacing it.
+To change something else as well, click **Use the new file** first, so that the earlier change is kept. The next file is then named `production_key_updated_2.jks`, and so on. The app asks before it replaces an existing file.
 
 ### After a change
 
-Point your builds at the updated file and update the values that changed. For example, in `key.properties`:
+Point your builds at the new file and update the values that changed. For example, in `key.properties`:
 
 ```properties
 storeFile=production_key_updated.jks
-storePassword=your-new-password
-keyAlias=your-new-alias
-keyPassword=your-new-password
+storePassword=your-keystore-password
+keyAlias=your-key-alias
+keyPassword=your-key-password
 ```
 
 Do the same in Android Studio and in your CI secrets, if you use them. The key and its certificate stay the same, so your app keeps its signing identity and you can still publish updates.
@@ -110,7 +132,7 @@ Without `-KeystorePath`, a file window opens. Exit codes make the scripts usable
 ## How your key is protected
 
 - **The original is only read.** All work happens on a `_temp` copy in the same folder, which is removed if anything fails or you cancel.
-- **The copy is verified before it is kept.** The new password must open it, the old one must no longer work, and it must contain the same certificates as the original.
+- **The copy is verified before it is kept.** The new password must open it, the old one must no longer work, and it must have the same signature as the original.
 - **Passwords are never saved.** They are given to `keytool` through the environment of that one process, so they don't appear in command lines or log files.
 - **No network use.** The app makes no connections. The links on the About page open in your browser or mail app.
 
@@ -118,10 +140,10 @@ A signing key is hard or impossible to replace, so keep a backup of it somewhere
 
 ## Good to know
 
-- After a password change, the keystore and all its keys share the new password.
+- In a JKS file, changing the keystore password leaves the key password as it is. The `change-keystore-password` script sets both to the new password.
 - Aliases are stored in lowercase, because Java keystores do that. New aliases can use English letters, digits, spaces, dots, dashes and underscores.
 - New passwords need at least 6 characters and can use English letters, digits and symbols.
-- The app has one **Key password** box. If a file holds several keys that each have a *different* password, use the `change-keystore-password` script, which asks for each one.
+- The app has one **Key password** box. If a file holds several keys that each have a *different* password, the app can update it, but it can only test the keys that this password opens.
 - The tool can't recover a forgotten password.
 
 ## Troubleshooting
@@ -138,7 +160,7 @@ A signing key is hard or impossible to replace, so keep a backup of it somewhere
 
 | Path | Purpose |
 |---|---|
-| `app/KeystoreService.cs` | Checks and changes keystores with `keytool` |
+| `app/KeystoreService.cs` | Checks, compares and updates keystores with `keytool` |
 | `app/MainWindow.cs`, `app/MainWindow.xaml` | The window: behavior and layout |
 | `app/Styles.xaml`, `app/Controls.cs` | Control styles and custom controls |
 | `app/App.cs` | Startup and the light and dark themes |

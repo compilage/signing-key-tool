@@ -28,7 +28,13 @@
         <StackPanel>
           <RadioButton x:Name="NavDashboard" Style="{DynamicResource NavItem}" l:Ui.Glyph="&#xE80F;" Content="Dashboard"/>
           <RadioButton x:Name="NavVerify" Style="{DynamicResource NavItem}" l:Ui.Glyph="&#xE930;" Content="Verify password"/>
-          <RadioButton x:Name="NavChange" Style="{DynamicResource NavItem}" l:Ui.Glyph="&#xE70F;" Content="Change key"/>
+          <RadioButton x:Name="NavCompare" Style="{DynamicResource NavItem}" l:Ui.Glyph="&#xE8AB;" Content="Compare keys"/>
+          <ToggleButton x:Name="NavUpdate" Style="{DynamicResource NavGroup}" l:Ui.Glyph="&#xE70F;" Content="Update"/>
+          <StackPanel x:Name="UpdateMenu" ClipToBounds="True" Visibility="Collapsed">
+            <RadioButton x:Name="NavPassword" Style="{DynamicResource NavSubItem}" l:Ui.Glyph="&#xE72E;" Content="Password"/>
+            <RadioButton x:Name="NavKeyPassword" Style="{DynamicResource NavSubItem}" l:Ui.Glyph="&#xE8D7;" Content="Key password"/>
+            <RadioButton x:Name="NavAlias" Style="{DynamicResource NavSubItem}" l:Ui.Glyph="&#xE8AC;" Content="Alias"/>
+          </StackPanel>
           <RadioButton x:Name="NavAbout" Style="{DynamicResource NavItem}" l:Ui.Glyph="&#xE946;" Content="About"/>
         </StackPanel>
       </Grid>
@@ -89,14 +95,19 @@
             </Grid>
 
             <TextBlock Style="{DynamicResource Heading}" Text="Quick actions" Margin="2,0,0,14"/>
-            <Grid Margin="0,0,0,18">
+            <Grid Margin="0,0,0,16">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <Button x:Name="VerifyAction" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE930;" Content="Verify password" l:Ui.Note="Check that a password is correct" l:Ui.Tone="{DynamicResource Good}" l:Ui.ToneSoft="{DynamicResource GoodSoft}"/>
-              <Button x:Name="PasswordAction" Grid.Column="2" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE72E;" Content="Change password" l:Ui.Note="Set a new password safely" l:Ui.Tone="{DynamicResource Accent}" l:Ui.ToneSoft="{DynamicResource AccentSoft}"/>
+              <Button x:Name="CompareAction" Grid.Column="2" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE8AB;" Content="Compare keys" l:Ui.Note="Check that two files have the same signature" l:Ui.Tone="{DynamicResource Good}" l:Ui.ToneSoft="{DynamicResource GoodSoft}"/>
             </Grid>
-            <Grid Margin="0,0,0,24">
+            <Grid Margin="0,0,0,16">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <Button x:Name="AliasAction" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE8AC;" Content="Rename alias" l:Ui.Note="Give the key a new alias" l:Ui.Tone="{DynamicResource Violet}" l:Ui.ToneSoft="{DynamicResource VioletSoft}"/>
+              <Button x:Name="PasswordAction" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE72E;" Content="Change password" l:Ui.Note="Set a new keystore password" l:Ui.Tone="{DynamicResource Accent}" l:Ui.ToneSoft="{DynamicResource AccentSoft}"/>
+              <Button x:Name="KeyPasswordAction" Grid.Column="2" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE8D7;" Content="Change key password" l:Ui.Note="Set a new password for one key" l:Ui.Tone="{DynamicResource Accent}" l:Ui.ToneSoft="{DynamicResource AccentSoft}"/>
+            </Grid>
+            <Grid Margin="0,0,0,22">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Button x:Name="AliasAction" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xE8AC;" Content="Rename alias" l:Ui.Note="Give a key a new alias" l:Ui.Tone="{DynamicResource Violet}" l:Ui.ToneSoft="{DynamicResource VioletSoft}"/>
               <Button x:Name="FolderAction" Grid.Column="2" Style="{DynamicResource ActionCard}" l:Ui.Glyph="&#xEC50;" Content="Open key folder" l:Ui.Tone="{DynamicResource Warn}" l:Ui.ToneSoft="{DynamicResource WarnSoft}"/>
             </Grid>
 
@@ -119,37 +130,176 @@
           </StackPanel>
         </ScrollViewer>
 
-        <!-- Change key -->
-        <ScrollViewer x:Name="PageChange" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
+        <!-- Compare keys -->
+        <ScrollViewer x:Name="PageCompare" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
           <StackPanel Margin="36,20,36,28" MaxWidth="1040">
             <StackPanel>
-              <TextBlock Style="{DynamicResource Title}" Text="Change key"/>
-              <TextBlock Style="{DynamicResource Subtitle}" Text="Changes are saved to a new _updated file. The original is never changed."/>
+              <TextBlock Style="{DynamicResource Title}" Text="Compare keys"/>
+              <TextBlock Style="{DynamicResource Subtitle}" Text="Check whether two keystores hold the same signing key."/>
             </StackPanel>
-            <Border x:Name="ChangeKeyHost"/>
-            <ContentControl x:Name="ChangeCard" Style="{DynamicResource Card}">
+            <ContentControl x:Name="CompareCard" Style="{DynamicResource Card}">
               <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="32"/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
                 <StackPanel>
-                  <TextBlock Style="{DynamicResource Caption}" Text="New password"/>
-                  <l:PasswordField x:Name="NewBox" Label="New password"/>
-                  <TextBlock Style="{DynamicResource Caption}" Text="New password again" Margin="0,16,0,7"/>
-                  <l:PasswordField x:Name="RepeatBox" Label="New password again"/>
+                  <TextBlock Style="{DynamicResource Caption}" Text="First file"/>
+                  <DockPanel>
+                    <Button x:Name="FirstBrowse" DockPanel.Dock="Right" Style="{DynamicResource Secondary}" MinWidth="0" Content="Browse" Margin="10,0,0,0"/>
+                    <TextBox x:Name="FirstFile" Style="{DynamicResource Field}" IsReadOnly="True" l:Ui.Note="No file selected" AutomationProperties.Name="First file"/>
+                  </DockPanel>
+                  <TextBlock Style="{DynamicResource Caption}" Margin="0,14,0,7" Text="Password"/>
+                  <l:PasswordField x:Name="FirstPassword" Label="First file password"/>
+                  <TextBlock Style="{DynamicResource Caption}" Margin="0,14,0,7" Text="Key password (if different)"/>
+                  <l:PasswordField x:Name="FirstKeyPassword" Label="First file key password"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                  <TextBlock Style="{DynamicResource Caption}" Text="Key to rename"/>
-                  <ComboBox x:Name="AliasBox" Style="{DynamicResource Dropdown}" l:Ui.Note="Click Verify to load" AutomationProperties.Name="Key to rename"/>
-                  <TextBlock Style="{DynamicResource Caption}" Text="New alias" Margin="0,16,0,7"/>
-                  <TextBox x:Name="NewAliasBox" Style="{DynamicResource Field}" AutomationProperties.Name="New alias"/>
+                  <TextBlock Style="{DynamicResource Caption}" Text="Second file"/>
+                  <DockPanel>
+                    <Button x:Name="SecondBrowse" DockPanel.Dock="Right" Style="{DynamicResource Secondary}" MinWidth="0" Content="Browse" Margin="10,0,0,0"/>
+                    <TextBox x:Name="SecondFile" Style="{DynamicResource Field}" IsReadOnly="True" l:Ui.Note="No file selected" AutomationProperties.Name="Second file"/>
+                  </DockPanel>
+                  <TextBlock Style="{DynamicResource Caption}" Margin="0,14,0,7" Text="Password"/>
+                  <l:PasswordField x:Name="SecondPassword" Label="Second file password"/>
+                  <TextBlock Style="{DynamicResource Caption}" Margin="0,14,0,7" Text="Key password (if different)"/>
+                  <l:PasswordField x:Name="SecondKeyPassword" Label="Second file key password"/>
                 </StackPanel>
                 <DockPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,20,0,0">
-                  <Button x:Name="SaveButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}" l:Ui.Glyph="&#xE74E;" Content="Save changes"/>
-                  <TextBlock Text="Fill in the new password, the new alias, or both." Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                  <Button x:Name="CompareButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}" l:Ui.Glyph="&#xE8AB;" Content="Compare" Margin="16,0,0,0"/>
+                  <TextBlock Text="Both files are only read. Each private key is also tested against its certificate." Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 </DockPanel>
               </Grid>
             </ContentControl>
-            <Border x:Name="ChangeResultHost"/>
+            <ContentControl Style="{DynamicResource Card}" Margin="0">
+              <StackPanel>
+                <DockPanel>
+                  <Button x:Name="CopyCompareButton" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{DynamicResource Secondary}" l:Ui.Glyph="&#xE8C8;" Content="Copy details" Margin="12,0,0,0"/>
+                  <l:StatusHeader x:Name="CompareStatus"/>
+                </DockPanel>
+                <StackPanel x:Name="CompareTable"/>
+              </StackPanel>
+            </ContentControl>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Update: one screen per change -->
+        <ScrollViewer x:Name="PagePassword" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
+          <StackPanel Margin="36,20,36,28" MaxWidth="1040">
+            <StackPanel>
+              <TextBlock Style="{DynamicResource Title}" Text="Update password"/>
+              <TextBlock Style="{DynamicResource Subtitle}" Text="Change the password of the keystore file."/>
+            </StackPanel>
+            <Border x:Name="PasswordKeyHost"/>
+            <ContentControl x:Name="PasswordCard" Style="{DynamicResource Card}">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel>
+                  <TextBlock Style="{DynamicResource Caption}" Text="New password"/>
+                  <l:PasswordField x:Name="NewBox" Label="New password"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Style="{DynamicResource Caption}" Text="New password again"/>
+                  <l:PasswordField x:Name="RepeatBox" Label="New password again"/>
+                </StackPanel>
+                <DockPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,20,0,0">
+                  <Button x:Name="SavePasswordButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}" l:Ui.Glyph="&#xE74E;" Content="Save password" Margin="16,0,0,0"/>
+                  <TextBlock x:Name="PasswordHint" Text="Saved to a new _updated file. The original is never changed." Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+              </Grid>
+            </ContentControl>
+            <Border x:Name="PasswordResultHost"/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <ScrollViewer x:Name="PageKeyPassword" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
+          <StackPanel Margin="36,20,36,28" MaxWidth="1040">
+            <StackPanel>
+              <TextBlock Style="{DynamicResource Title}" Text="Update key password"/>
+              <TextBlock Style="{DynamicResource Subtitle}" Text="Change the password of a single key inside the keystore."/>
+            </StackPanel>
+            <Border x:Name="KeyPasswordKeyHost"/>
+            <ContentControl x:Name="KeyPasswordCard" Style="{DynamicResource Card}">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel Margin="0,0,0,16">
+                  <TextBlock Style="{DynamicResource Caption}" Text="Key"/>
+                  <ComboBox x:Name="KeyChoiceBox" Style="{DynamicResource Dropdown}" l:Ui.Note="Click Verify to load" AutomationProperties.Name="Key"/>
+                </StackPanel>
+                <StackPanel Grid.Row="1">
+                  <TextBlock Style="{DynamicResource Caption}" Text="New key password"/>
+                  <l:PasswordField x:Name="NewKeyBox" Label="New key password"/>
+                </StackPanel>
+                <StackPanel Grid.Row="1" Grid.Column="2">
+                  <TextBlock Style="{DynamicResource Caption}" Text="New key password again"/>
+                  <l:PasswordField x:Name="RepeatKeyBox" Label="New key password again"/>
+                </StackPanel>
+                <DockPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,20,0,0">
+                  <Button x:Name="SaveKeyPasswordButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}" l:Ui.Glyph="&#xE74E;" Content="Save key password" Margin="16,0,0,0"/>
+                  <TextBlock x:Name="KeyPasswordHint" Text="Saved to a new _updated file. The original is never changed." Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+              </Grid>
+            </ContentControl>
+            <Border x:Name="KeyPasswordResultHost"/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <ScrollViewer x:Name="PageAlias" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
+          <StackPanel Margin="36,20,36,28" MaxWidth="1040">
+            <StackPanel>
+              <TextBlock Style="{DynamicResource Title}" Text="Update alias"/>
+              <TextBlock Style="{DynamicResource Subtitle}" Text="Give a key a new alias."/>
+            </StackPanel>
+            <Border x:Name="AliasKeyHost"/>
+            <ContentControl x:Name="AliasCard" Style="{DynamicResource Card}">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel>
+                  <TextBlock Style="{DynamicResource Caption}" Text="Key to rename"/>
+                  <ComboBox x:Name="AliasBox" Style="{DynamicResource Dropdown}" l:Ui.Note="Click Verify to load" AutomationProperties.Name="Key to rename"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Style="{DynamicResource Caption}" Text="New alias"/>
+                  <TextBox x:Name="NewAliasBox" Style="{DynamicResource Field}" AutomationProperties.Name="New alias"/>
+                </StackPanel>
+                <DockPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,20,0,0">
+                  <Button x:Name="SaveAliasButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}" l:Ui.Glyph="&#xE74E;" Content="Save alias" Margin="16,0,0,0"/>
+                  <TextBlock x:Name="AliasHint" Text="Saved to a new _updated file. The original is never changed." Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+              </Grid>
+            </ContentControl>
+            <Border x:Name="AliasResultHost"/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Shown after every update -->
+        <ScrollViewer x:Name="PageResult" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
+          <StackPanel Margin="36,20,36,28" MaxWidth="1040">
+            <StackPanel>
+              <TextBlock Style="{DynamicResource Title}" Text="Update complete"/>
+              <TextBlock Style="{DynamicResource Subtitle}" Text="The original and the new file were compared after the change."/>
+            </StackPanel>
+            <ContentControl Style="{DynamicResource Card}">
+              <StackPanel>
+                <DockPanel>
+                  <Button x:Name="CopyReportButton" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{DynamicResource Secondary}" l:Ui.Glyph="&#xE8C8;" Content="Copy report" Margin="12,0,0,0"/>
+                  <l:StatusHeader x:Name="SignatureStatus"/>
+                </DockPanel>
+                <StackPanel x:Name="SignatureTable"/>
+              </StackPanel>
+            </ContentControl>
+            <ContentControl Style="{DynamicResource Card}">
+              <StackPanel>
+                <l:StatusHeader x:Name="UpdateStatus"/>
+                <StackPanel x:Name="UpdateDetails" Margin="0,8,0,0"/>
+              </StackPanel>
+            </ContentControl>
+            <DockPanel>
+              <Button x:Name="ContinueButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}" l:Ui.Glyph="&#xE930;" Content="Use the new file"/>
+              <Button x:Name="ShowUpdatedButton" DockPanel.Dock="Right" Style="{DynamicResource Secondary}" l:Ui.Glyph="&#xEC50;" Content="Open folder" Margin="12,0"/>
+              <TextBlock Text="To change something else too, continue with the new file, so that this change is kept." Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
           </StackPanel>
         </ScrollViewer>
 
@@ -168,7 +318,7 @@
                   <StackPanel Grid.Column="1" Margin="22,0,0,0" VerticalAlignment="Center">
                     <TextBlock FontFamily="{DynamicResource TitleFont}" FontSize="26" FontWeight="SemiBold" Text="Signing Key Tool"/>
                     <TextBlock x:Name="VersionText" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,6"/>
-                    <TextBlock FontSize="15" TextWrapping="Wrap" Text="Checks Android app signing keys, changes their passwords and renames their aliases, all on your own PC."/>
+                    <TextBlock FontSize="15" TextWrapping="Wrap" Text="Checks and compares Android app signing keys, changes their passwords and renames their aliases, all on your own PC."/>
                   </StackPanel>
                 </Grid>
               </Border>
@@ -216,14 +366,9 @@
         <Border x:Name="SharedResultHost" Visibility="Collapsed">
           <ContentControl x:Name="ResultCard" Style="{DynamicResource Card}" Margin="0">
             <StackPanel>
-              <DockPanel MinHeight="44">
-                <Button x:Name="CopyButton" DockPanel.Dock="Right" Style="{DynamicResource Secondary}" l:Ui.Glyph="&#xE8C8;" Content="Copy details" Margin="12,0,0,0"/>
-                <Grid x:Name="StatusTile" Width="44" Height="44" DockPanel.Dock="Left" Margin="0,0,14,0">
-                  <Border x:Name="StatusBack" CornerRadius="12"/>
-                  <TextBlock x:Name="StatusGlyph" Style="{DynamicResource Icon}" FontSize="22"/>
-                  <Path x:Name="Spinner" Width="22" Height="22" Stretch="Uniform" Data="M 11,1 A 10,10 0 1 1 1,11" Stroke="{DynamicResource Accent}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
-                </Grid>
-                <TextBlock x:Name="Status" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+              <DockPanel>
+                <Button x:Name="CopyButton" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{DynamicResource Secondary}" l:Ui.Glyph="&#xE8C8;" Content="Copy details" Margin="12,0,0,0"/>
+                <l:StatusHeader x:Name="Status"/>
               </DockPanel>
               <StackPanel x:Name="Details" Margin="0,10,0,0"/>
             </StackPanel>
@@ -243,6 +388,7 @@
         </DockPanel>
         <TextBlock Text="Saving will replace:" Margin="0,18,0,8"/>
         <TextBlock x:Name="DialogText" TextWrapping="Wrap" FontWeight="SemiBold"/>
+        <TextBlock Margin="0,14,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Text="An earlier update in that file would be lost. To keep it, click Cancel and choose that file as your signing key instead."/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">
           <Button x:Name="DialogNo" Style="{DynamicResource Secondary}" Content="Cancel"/>
           <Button x:Name="DialogYes" Style="{DynamicResource Primary}" Content="Replace" Margin="12,0,0,0"/>

@@ -11,6 +11,8 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -19,25 +21,31 @@ using Microsoft.Win32;
 
 namespace SigningKeyTool
 {
-    public enum Screen { Dashboard, Verify, Change, About }
+    public enum Screen { Dashboard, Verify, Compare, Password, KeyPassword, Alias, Result, About }
 
     public class MainWindow : Window
     {
-        private const string CheckGlyph = "\uE930", WarningGlyph = "\uE7BA", ErrorGlyph = "\uE783", InfoGlyph = "\uE946", CopyGlyph = "\uE8C8", DoneGlyph = "\uE73E";
+        private const string ErrorGlyph = "\uE783", CopyGlyph = "\uE8C8", DoneGlyph = "\uE73E";
+        private const double MenuItemHeight = 48, SubItemHeight = 42;     // the same as in Styles.xaml
 
         private readonly FrameworkElement layout = (FrameworkElement)App.LoadXaml("MainWindow.xaml");
         private readonly Dictionary<Screen, ScrollViewer> pages = new Dictionary<Screen, ScrollViewer>();
         private readonly Dictionary<Screen, RadioButton> navigation = new Dictionary<Screen, RadioButton>();
 
-        protected readonly TextBox FileBox, NewAliasBox;
-        protected readonly PasswordField CurrentBox, KeyBox, NewBox, RepeatBox;
-        protected readonly ComboBox AliasBox;
-        protected readonly Button BrowseButton, ChooseButton, VerifyButton, SaveButton, CopyButton;
-        protected readonly Button VerifyAction, PasswordAction, AliasAction, FolderAction;
-        protected readonly TextBlock Status, KeyName, KeyBadgeText, AliasFact, ExpiryFact, KeyPasswordFact;
-        protected string DetailsText = "";
+        protected readonly TextBox FileBox, NewAliasBox, FirstFile, SecondFile;
+        protected readonly PasswordField CurrentBox, KeyBox, NewBox, RepeatBox, NewKeyBox, RepeatKeyBox;
+        protected readonly PasswordField FirstPassword, FirstKeyPassword, SecondPassword, SecondKeyPassword;
+        protected readonly ComboBox AliasBox, KeyChoiceBox;
+        protected readonly Button BrowseButton, VerifyButton, CompareButton, CopyButton, FolderAction;
+        protected readonly ToggleButton UpdateMenuButton;
+        protected readonly StatusHeader Status, CompareStatus, SignatureStatus, UpdateStatus;
+        protected readonly TextBlock KeyName, KeyBadgeText, AliasFact, ExpiryFact, KeyPasswordFact;
+        protected string DetailsText = "", ComparisonText = "", ReportText = "";
+        protected string UpdatedPath;       // the file made by the last update
+        protected Screen Current { get; private set; }
         protected bool Busy { get; private set; }
 
+        private Screen lastUpdate = Screen.Password;
         private bool sessionEnding;
         private TaskCompletionSource<bool> dialogAnswer;
 
@@ -46,30 +54,37 @@ namespace SigningKeyTool
             public string Tone;             // color name: Good, Warn, Bad, Accent or Muted
             public string Title;
             public string Note = "";
-            public List<KeyEntry> Keys;     // set after a successful check
             public List<string[]> Rows = new List<string[]>();  // label and value; null starts a new group
-            public bool Saved;
         }
 
         public MainWindow()
         {
             FileBox = Get<TextBox>("FileBox");
             NewAliasBox = Get<TextBox>("NewAliasBox");
+            FirstFile = Get<TextBox>("FirstFile");
+            SecondFile = Get<TextBox>("SecondFile");
             CurrentBox = Get<PasswordField>("CurrentBox");
             KeyBox = Get<PasswordField>("KeyBox");
             NewBox = Get<PasswordField>("NewBox");
             RepeatBox = Get<PasswordField>("RepeatBox");
+            NewKeyBox = Get<PasswordField>("NewKeyBox");
+            RepeatKeyBox = Get<PasswordField>("RepeatKeyBox");
+            FirstPassword = Get<PasswordField>("FirstPassword");
+            FirstKeyPassword = Get<PasswordField>("FirstKeyPassword");
+            SecondPassword = Get<PasswordField>("SecondPassword");
+            SecondKeyPassword = Get<PasswordField>("SecondKeyPassword");
             AliasBox = Get<ComboBox>("AliasBox");
+            KeyChoiceBox = Get<ComboBox>("KeyChoiceBox");
             BrowseButton = Get<Button>("BrowseButton");
-            ChooseButton = Get<Button>("ChooseButton");
             VerifyButton = Get<Button>("VerifyButton");
-            SaveButton = Get<Button>("SaveButton");
+            CompareButton = Get<Button>("CompareButton");
             CopyButton = Get<Button>("CopyButton");
-            VerifyAction = Get<Button>("VerifyAction");
-            PasswordAction = Get<Button>("PasswordAction");
-            AliasAction = Get<Button>("AliasAction");
             FolderAction = Get<Button>("FolderAction");
-            Status = Get<TextBlock>("Status");
+            UpdateMenuButton = Get<ToggleButton>("NavUpdate");
+            Status = Get<StatusHeader>("Status");
+            CompareStatus = Get<StatusHeader>("CompareStatus");
+            SignatureStatus = Get<StatusHeader>("SignatureStatus");
+            UpdateStatus = Get<StatusHeader>("UpdateStatus");
             KeyName = Get<TextBlock>("KeyName");
             KeyBadgeText = Get<TextBlock>("KeyBadgeText");
             AliasFact = Get<TextBlock>("AliasFact");
@@ -79,8 +94,9 @@ namespace SigningKeyTool
             SetUpWindow();
             SetUpNavigation();
             SetUpActions();
-            ShowReady();
-            ShowKey(null);
+            ResetResult();
+            ResetComparison();
+            ShowFileType();
             Open(Screen.Dashboard, null);
         }
 
@@ -137,10 +153,15 @@ namespace SigningKeyTool
             {
                 Screen target = screen;
                 pages[target] = Get<ScrollViewer>("Page" + target);
+                if (target == Screen.Result) continue;      // only shown after an update
                 navigation[target] = Get<RadioButton>("Nav" + target);
-                // Not Click: arrow keys and screen readers select an entry without clicking it.
+                // Checked, because arrow keys and screen readers select an entry without clicking it. Click as well,
+                // to get back from the result screen, where the entry is still selected.
                 navigation[target].Checked += delegate { Open(target, null); };
+                navigation[target].Click += delegate { Open(target, null); };
             }
+            UpdateMenuButton.Checked += delegate { ShowUpdateMenu(true); };
+            UpdateMenuButton.Unchecked += delegate { ShowUpdateMenu(false); };
             foreach (string name in new[] { "WebsiteLink", "GitHubLink", "EmailLink" })
             {
                 Button link = Get<Button>(name);
@@ -150,35 +171,69 @@ namespace SigningKeyTool
 
         private void SetUpActions()
         {
-            BrowseButton.Click += delegate { Browse(); };
-            ChooseButton.Click += delegate { Browse(); };
+            BrowseButton.Click += delegate { Browse(FileBox, CurrentBox); };
+            Get<Button>("ChooseButton").Click += delegate { Browse(FileBox, CurrentBox); };
+            Get<Button>("FirstBrowse").Click += delegate { Browse(FirstFile, FirstPassword); };
+            Get<Button>("SecondBrowse").Click += delegate { Browse(SecondFile, SecondPassword); };
             VerifyButton.Click += async delegate { await VerifyAsync(); };
-            SaveButton.Click += async delegate { await SaveAsync(); };
+            CompareButton.Click += async delegate { await CompareAsync(); };
+            foreach (Screen screen in new[] { Screen.Password, Screen.KeyPassword, Screen.Alias })
+            {
+                Screen target = screen;
+                SaveButtonOf(target).Click += async delegate { await SaveAsync(target); };
+            }
             CopyButton.Click += delegate { Copy(CopyButton, DetailsText); };
+            var copyComparison = Get<Button>("CopyCompareButton");
+            copyComparison.Click += delegate { Copy(copyComparison, ComparisonText); };
+            var copyReport = Get<Button>("CopyReportButton");
+            copyReport.Click += delegate { Copy(copyReport, ReportText); };
 
-            VerifyAction.Click += delegate { Open(Screen.Verify, FirstMissingOr(VerifyButton)); };
-            PasswordAction.Click += delegate { Open(Screen.Change, FirstMissingOr(NewBox)); };
-            AliasAction.Click += delegate { Open(Screen.Change, FirstMissingOr(NewAliasBox)); };
-            FolderAction.Click += delegate { Process.Start("explorer.exe", "/select,\"" + FileBox.Text + "\""); };
+            Get<Button>("VerifyAction").Click += delegate { Open(Screen.Verify, FirstMissingOr(VerifyButton)); };
+            Get<Button>("CompareAction").Click += delegate { Open(Screen.Compare, null); };
+            Get<Button>("PasswordAction").Click += delegate { Open(Screen.Password, FirstMissingOr(NewBox)); };
+            Get<Button>("KeyPasswordAction").Click += delegate { Open(Screen.KeyPassword, FirstMissingOr(NewKeyBox)); };
+            Get<Button>("AliasAction").Click += delegate { Open(Screen.Alias, FirstMissingOr(NewAliasBox)); };
+            FolderAction.Click += delegate { ShowInExplorer(FileBox.Text); };
+            Get<Button>("ShowUpdatedButton").Click += delegate { ShowInExplorer(UpdatedPath); };
+            Get<Button>("ContinueButton").Click += delegate { FileBox.Text = UpdatedPath; Open(Screen.Dashboard, null); };
 
             // A result must never stay on screen next to a file or password it does not belong to.
-            FileBox.TextChanged += delegate { ResetResult(); ShowFileName(); };
-            FileBox.SizeChanged += delegate { ShowFileName(); };
+            FileBox.TextChanged += delegate { ResetResult(); ShowFileType(); };
             CurrentBox.TextChanged += delegate { ResetResult(); };
             KeyBox.TextChanged += delegate { ResetResult(); };
+            FirstFile.TextChanged += delegate { ResetComparison(); };
+            SecondFile.TextChanged += delegate { ResetComparison(); };
+            foreach (PasswordField box in new[] { FirstPassword, FirstKeyPassword, SecondPassword, SecondKeyPassword })
+                box.TextChanged += delegate { ResetComparison(); };
+            foreach (TextBox box in new[] { FileBox, FirstFile, SecondFile })
+            {
+                TextBox file = box;
+                file.TextChanged += delegate { ShowFileName(file); };
+                file.SizeChanged += delegate { ShowFileName(file); };
+            }
 
-            // Enter presses the button that belongs to the box being typed in.
+            // Enter presses the button that belongs to the card being typed in.
+            var buttons = new Dictionary<string, Button>
+            {
+                { "KeyCard", VerifyButton }, { "CompareCard", CompareButton }, { "PasswordCard", SaveButtonOf(Screen.Password) },
+                { "KeyPasswordCard", SaveButtonOf(Screen.KeyPassword) }, { "AliasCard", SaveButtonOf(Screen.Alias) }
+            };
             KeyDown += (sender, e) =>
             {
-                if (e.Key != Key.Enter) return;
-                if (CurrentBox.Owns(e.OriginalSource) || KeyBox.Owns(e.OriginalSource)) Press(VerifyButton);
-                else if (NewBox.Owns(e.OriginalSource) || RepeatBox.Owns(e.OriginalSource) || e.OriginalSource == NewAliasBox) Press(SaveButton);
+                var text = e.OriginalSource as TextBox;
+                if (e.Key != Key.Enter || !(e.OriginalSource is PasswordBox || (text != null && !text.IsReadOnly))) return;
+                foreach (var card in buttons)
+                    if (Get<FrameworkElement>(card.Key).IsAncestorOf((DependencyObject)e.OriginalSource)) Press(card.Value);
             };
 
             Get<Button>("DialogYes").Click += delegate { CloseDialog(true); };
             Get<Button>("DialogNo").Click += delegate { CloseDialog(false); };
             Get<Grid>("Dialog").KeyDown += (sender, e) => { if (e.Key == Key.Escape) CloseDialog(false); };
         }
+
+        private Button SaveButtonOf(Screen screen) { return Get<Button>("Save" + screen + "Button"); }
+
+        private static void ShowInExplorer(string path) { Process.Start("explorer.exe", "/select,\"" + path + "\""); }
 
         private static void Press(Button button)
         {
@@ -191,16 +246,19 @@ namespace SigningKeyTool
         protected void Open(Screen screen, FrameworkElement focus)
         {
             bool changed = pages[screen].Visibility != Visibility.Visible;
-            if (screen == Screen.Verify || screen == Screen.Change)
+            Current = screen;
+            if (screen == Screen.Verify || IsUpdate(screen))
             {
                 Move("KeyCard", screen + "KeyHost");
                 Move("ResultCard", screen + "ResultHost");
-                // On the Change key screen, Save changes is the main button instead.
+                // On the update screens, Save is the main button instead.
                 VerifyButton.SetResourceReference(StyleProperty, screen == Screen.Verify ? "Primary" : "Secondary");
             }
+            if (screen == Screen.Compare && FirstFile.Text.Length == 0) FirstFile.Text = FileBox.Text;
             foreach (var page in pages) page.Value.Visibility = page.Key == screen ? Visibility.Visible : Visibility.Collapsed;
-            navigation[screen].IsChecked = true;
-            Motion.SlideTo(Get<Border>("NavMarker"), (int)screen * 48);
+            if (screen != Screen.Result) navigation[screen].IsChecked = true;
+            if (IsUpdate(screen)) UpdateMenuButton.IsChecked = true;
+            PlaceMarker();
             if (changed)
             {
                 pages[screen].ScrollToTop();
@@ -209,6 +267,31 @@ namespace SigningKeyTool
             if (focus == null) return;
             UpdateLayout();
             FocusOn(focus);
+        }
+
+        private static bool IsUpdate(Screen screen)
+        {
+            return screen == Screen.Password || screen == Screen.KeyPassword || screen == Screen.Alias;
+        }
+
+        private void ShowUpdateMenu(bool open)
+        {
+            Motion.Expand(Get<StackPanel>("UpdateMenu"), open, 3 * SubItemHeight);
+            PlaceMarker();
+        }
+
+        // Moves the blue marker to the open screen's menu entry, or to "Update" while that entry is folded away.
+        private void PlaceMarker()
+        {
+            Screen entry = Current == Screen.Result ? lastUpdate : Current;
+            bool open = UpdateMenuButton.IsChecked == true;
+            bool inMenu = open && IsUpdate(entry);
+            double top = 3 * MenuItemHeight;        // the "Update" entry
+            if (inMenu) top += MenuItemHeight + (entry - Screen.Password) * SubItemHeight;
+            else if (entry == Screen.About) top += MenuItemHeight + (open ? 3 * SubItemHeight : 0);
+            else if (!IsUpdate(entry)) top = (int)entry * MenuItemHeight;
+            UpdateMenuButton.Tag = IsUpdate(entry) && !open ? "Active" : null;
+            Motion.SlideTo(Get<Border>("NavMarker"), top, inMenu ? SubItemHeight : MenuItemHeight);
         }
 
         private void Move(string card, string host)
@@ -279,7 +362,7 @@ namespace SigningKeyTool
 
         // --- Choosing a file ---
 
-        private void Browse()
+        private void Browse(TextBox file, PasswordField next)
         {
             var dialog = new OpenFileDialog
             {
@@ -287,22 +370,36 @@ namespace SigningKeyTool
                 Filter = "Keystore files (*.jks;*.keystore;*.p12;*.pfx)|*.jks;*.keystore;*.p12;*.pfx|All files (*.*)|*.*"
             };
             if (dialog.ShowDialog(this) != true) return;
-            FileBox.Text = dialog.FileName;
-            if (CurrentBox.IsVisible) CurrentBox.FocusInput();
+            file.Text = dialog.FileName;
+            if (next.IsVisible) next.FocusInput();
         }
 
         // Scrolls a long path to its end, so the file name is visible.
-        private void ShowFileName()
+        private void ShowFileName(TextBox file)
         {
-            FileBox.ToolTip = FileBox.Text.Length > 0 ? FileBox.Text : null;
-            FileBox.CaretIndex = FileBox.Text.Length;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => FileBox.ScrollToHorizontalOffset(double.MaxValue)));
+            file.ToolTip = file.Text.Length > 0 ? file.Text : null;
+            file.CaretIndex = file.Text.Length;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => file.ScrollToHorizontalOffset(double.MaxValue)));
+        }
+
+        // Whether the key password can differ from the keystore password depends on the kind of file.
+        private void ShowFileType()
+        {
+            const string saved = "Saved to a new _updated file. The original is never changed.";
+            bool hasFile = FileBox.Text.Length > 0, shared = KeystoreService.IsPkcs12(FileBox.Text);
+            Get<TextBlock>("PasswordHint").Text = !hasFile ? saved
+                : (shared ? "The key password changes with it, because this file type uses one password for both. "
+                          : "Only the keystore password changes. The key password stays as it is. ") + saved;
+            var hint = Get<TextBlock>("KeyPasswordHint");
+            hint.Text = shared ? KeystoreService.Pkcs12KeyPasswordNote : saved;
+            hint.SetResourceReference(TextBlock.ForegroundProperty, shared ? "Warn" : "Muted");
+            Get<UIElement>("KeyPasswordCard").IsEnabled = !Busy && !shared;
         }
 
         private bool HasFileAndPassword()
         {
-            if (FileBox.Text.Length == 0) { Show("Bad", "Select your signing key file first."); BrowseButton.Focus(); return false; }
-            if (CurrentBox.Text.Length == 0) { Show("Bad", "Enter the current password."); CurrentBox.FocusInput(); return false; }
+            if (FileBox.Text.Length == 0) { Show("Bad", "Select your signing key file first.", ""); BrowseButton.Focus(); return false; }
+            if (CurrentBox.Text.Length == 0) { Show("Bad", "Enter the current password.", ""); CurrentBox.FocusInput(); return false; }
             return true;
         }
 
@@ -312,7 +409,15 @@ namespace SigningKeyTool
         {
             if (Busy || !HasFileAndPassword()) return;
             string path = FileBox.Text, password = CurrentBox.Text, keyPassword = KeyBox.Text;
-            await RunAsync("Checking...", () => DescribeKeys(new KeystoreService().Verify(path, password, keyPassword)));
+            List<KeyEntry> keys = await RunAsync("Checking...", Show, () => new KeystoreService().Verify(path, password, keyPassword));
+            if (keys == null) return;
+            foreach (ComboBox box in new[] { AliasBox, KeyChoiceBox })
+            {
+                box.ItemsSource = keys.Select(k => k.Alias).ToArray();
+                if (keys.Count == 1) box.SelectedIndex = 0;
+            }
+            if (keys.Count > 0) ShowKey(keys);
+            Show(DescribeKeys(keys));
         }
 
         private static Outcome DescribeKeys(List<KeyEntry> keys)
@@ -320,7 +425,7 @@ namespace SigningKeyTool
             if (keys.Count == 0)
                 return new Outcome { Tone = "Warn", Title = "Password is VALID, but there is no signing key in this file." };
 
-            var outcome = new Outcome { Tone = "Good", Title = "VALID - the password is correct.", Keys = keys };
+            var outcome = new Outcome { Tone = "Good", Title = "VALID - the password is correct." };
             foreach (KeyEntry key in keys)
             {
                 string state = "WRONG";
@@ -347,35 +452,221 @@ namespace SigningKeyTool
             return outcome;
         }
 
-        // --- Save changes ---
+        // --- Compare ---
 
-        private async Task SaveAsync()
+        private async Task CompareAsync()
+        {
+            if (Busy) return;
+            foreach (var side in new[] { Tuple.Create("first", FirstFile, FirstPassword), Tuple.Create("second", SecondFile, SecondPassword) })
+            {
+                if (side.Item2.Text.Length == 0)
+                {
+                    ShowCompareStatus("Bad", "Select the " + side.Item1 + " file.", "");
+                    Get<Button>(side.Item2 == FirstFile ? "FirstBrowse" : "SecondBrowse").Focus();
+                    return;
+                }
+                if (side.Item3.Text.Length == 0)
+                {
+                    ShowCompareStatus("Bad", "Enter the password of the " + side.Item1 + " file.", "");
+                    side.Item3.FocusInput();
+                    return;
+                }
+            }
+            string first = FirstFile.Text, firstPassword = FirstPassword.Text, firstKeyPassword = FirstKeyPassword.Text;
+            string second = SecondFile.Text, secondPassword = SecondPassword.Text, secondKeyPassword = SecondKeyPassword.Text;
+            KeystoreComparison comparison = await RunAsync("Comparing...", ShowCompareStatus, () =>
+                new KeystoreService().Compare(first, firstPassword, firstKeyPassword, second, secondPassword, secondKeyPassword));
+            if (comparison == null) return;
+
+            Outcome outcome = DescribeComparison(comparison);
+            ShowCompareStatus(outcome.Tone, outcome.Title, outcome.Note);
+            ComparisonText = outcome.Title + "\r\n\r\n" + FillComparison(Get<StackPanel>("CompareTable"), comparison);
+            Get<Button>("CopyCompareButton").Visibility = Visibility.Visible;
+        }
+
+        private void ResetComparison() { ShowCompareStatus("Muted", "The result will appear here.", ""); }
+
+        private void ShowCompareStatus(string tone, string title, string note)
+        {
+            CompareStatus.Show(tone, title, note, Busy);
+            Get<StackPanel>("CompareTable").Children.Clear();
+            Get<Button>("CopyCompareButton").Visibility = Visibility.Collapsed;
+            ComparisonText = "";
+            if (tone != "Muted") Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => CompareStatus.BringIntoView()));
+        }
+
+        private static Outcome DescribeComparison(KeystoreComparison comparison)
+        {
+            if (comparison.AnyBroken) return new Outcome
+            {
+                Tone = "Bad", Title = "A private key does not belong to its certificate.",
+                Note = "Apps signed with that key would not be valid, even though the certificate looks right."
+            };
+            if (comparison.SameCount == 0) return new Outcome
+            {
+                Tone = "Bad", Title = "DIFFERENT SIGNATURE - these are not the same signing key.",
+                Note = "An app signed with one of them cannot be updated with the other."
+            };
+            if (!comparison.AllSame) return new Outcome
+            {
+                Tone = "Warn", Title = "PARTLY THE SAME - the files share a signing key, but not every key.",
+                Note = "Check below that the key you sign your app with is in both files."
+            };
+            if (!comparison.AllTested) return new Outcome
+            {
+                Tone = "Warn", Title = "SAME CERTIFICATE - but not every private key was tested.",
+                Note = "Some keys have their own password that was missing or wrong, so only their certificates were compared."
+            };
+            return new Outcome
+            {
+                Tone = "Good", Title = "SAME SIGNATURE - both files hold the same signing key.",
+                Note = "The certificates are identical, and each private key made a test signature that matches its certificate."
+            };
+        }
+
+        // Fills a table with both files side by side and returns the same content as text.
+        private static string FillComparison(StackPanel table, KeystoreComparison comparison)
+        {
+            table.Children.Clear();
+            var text = new StringBuilder();
+            text.AppendLine("File 1: " + comparison.FirstPath).AppendLine("File 2: " + comparison.SecondPath);
+            Grid header = NewComparisonRow("", Path.GetFileName(comparison.FirstPath), Path.GetFileName(comparison.SecondPath), null, true);
+            header.ToolTip = comparison.FirstPath + "\n" + comparison.SecondPath;
+            header.Margin = new Thickness(0, 14, 0, 0);
+            table.Children.Add(header);
+            foreach (KeyMatch match in comparison.Matches)
+            {
+                table.Children.Add(NewDivider());
+                text.AppendLine();
+                string tone = match.IsSame ? "Good" : "Bad", verdict = match.IsSame ? "Same" : "Different";
+                Action<string, string, string, string> add = (label, first, second, color) =>
+                {
+                    table.Children.Add(NewComparisonRow(label, first, second, color, false));
+                    text.AppendLine(label + (first == second ? ": " + first : "\r\n  1: " + first + "\r\n  2: " + second));
+                };
+                add("Signature", verdict, verdict, tone);
+                add("Key alias", ValueOf(match.First, k => k.Alias), ValueOf(match.Second, k => k.Alias), null);
+                add("SHA-256", ValueOf(match.First, k => k.Sha256), ValueOf(match.Second, k => k.Sha256), tone);
+                add("SHA-1", ValueOf(match.First, k => k.Sha1), ValueOf(match.Second, k => k.Sha1), tone);
+                add("Expires", ValueOf(match.First, k => k.Expiry), ValueOf(match.Second, k => k.Expiry), null);
+                add("Private key", ValueOf(match.First, DescribeTest), ValueOf(match.Second, DescribeTest), null);
+            }
+            Motion.EnterChildren(table);
+            return text.ToString();
+        }
+
+        private static string ValueOf(KeyEntry key, Func<KeyEntry, string> value) { return key == null ? "no other key" : value(key); }
+
+        private static string DescribeTest(KeyEntry key)
+        {
+            return key.Test == KeyTest.Passed ? "tested, matches its certificate"
+                : key.Test == KeyTest.Failed ? "DOES NOT MATCH its certificate" : "not tested, key password needed";
+        }
+
+        private static Grid NewComparisonRow(string label, string first, string second, string tone, bool heading)
+        {
+            var row = new Grid { MinHeight = 32 };
+            foreach (GridLength width in new[] { new GridLength(110), new GridLength(1, GridUnitType.Star), new GridLength(20), new GridLength(1, GridUnitType.Star) })
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+            var caption = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            caption.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            row.Children.Add(caption);
+            for (int side = 0; side < 2; side++)
+            {
+                string value = side == 0 ? first : second;
+                FrameworkElement box = label.StartsWith("SHA") ? NewFingerprint(value) : NewValue(label.Length > 0 ? label : "File name", value);
+                if (heading || label == "Signature") TextElement.SetFontWeight(box, FontWeights.SemiBold);
+                if (tone != null) box.SetResourceReference(TextElement.ForegroundProperty, tone);
+                Grid.SetColumn(box, side == 0 ? 1 : 3);
+                row.Children.Add(box);
+            }
+            return row;
+        }
+
+        // --- Updates ---
+
+        private async Task SaveAsync(Screen kind)
         {
             if (Busy || !HasFileAndPassword()) return;
             string path = FileBox.Text, password = CurrentBox.Text, keyPassword = KeyBox.Text;
-            string newPassword = NewBox.Text.Length + RepeatBox.Text.Length > 0 ? NewBox.Text : null;
-            string newAlias = NewAliasBox.Text.Trim().Length > 0 ? NewAliasBox.Text.Trim() : null;
-            string alias = (string)AliasBox.SelectedItem;
-            if (newPassword == null && newAlias == null) { Show("Bad", "Enter a new password, a new alias, or both."); NewBox.FocusInput(); return; }
-            string problem = newPassword == null ? null : KeystoreService.CheckNewPassword(newPassword, RepeatBox.Text, password);
-            if (problem != null) { Show("Bad", problem); NewBox.FocusInput(); return; }
-            problem = newAlias == null ? null : KeystoreService.CheckNewAlias(newAlias);
-            if (problem != null) { Show("Bad", problem); NewAliasBox.Focus(); return; }
-
-            string[] existing = new[] { KeystoreService.TempPathFor(path), KeystoreService.UpdatedPathFor(path) }.Where(File.Exists).ToArray();
-            if (existing.Length > 0 && !await ConfirmReplace(existing)) { Show("Warn", "Cancelled. Nothing was changed."); return; }
-
-            await RunAsync("Saving and verifying...", () =>
+            PasswordField newBox = kind == Screen.KeyPassword ? NewKeyBox : NewBox;
+            string value, problem;
+            if (kind == Screen.Alias)
             {
-                string updated = new KeystoreService().SaveChanges(path, password, keyPassword, newPassword, alias, newAlias, existing.Length > 0);
-                var outcome = new Outcome { Tone = "Good", Title = "SUCCESS - the changes were saved and verified.", Saved = true };
-                outcome.Rows.Add(new[] { "Updated key", updated });
-                outcome.Rows.Add(new[] { "Password", newPassword == null ? "not changed" : "NEW (for both the keystore and the key)" });
-                outcome.Rows.Add(new[] { "Alias", newAlias == null ? "not changed" : "NEW: " + newAlias.ToLowerInvariant() });
-                outcome.Rows.Add(new[] { "Original", path + " (not changed)" });
-                outcome.Note = "Next: point your builds at the updated file and update what changed there (key.properties, gradle.properties, Android Studio, CI secrets).";
-                return outcome;
+                value = NewAliasBox.Text.Trim();
+                problem = value.Length == 0 ? "Enter the new alias." : KeystoreService.CheckNewAlias(value);
+            }
+            else
+            {
+                value = newBox.Text;
+                problem = KeystoreService.CheckNewPassword(value, (kind == Screen.KeyPassword ? RepeatKeyBox : RepeatBox).Text,
+                    kind == Screen.Password ? password : null);
+            }
+            if (problem != null)
+            {
+                Show("Bad", problem, "");
+                FocusOn(kind == Screen.Alias ? (FrameworkElement)NewAliasBox : newBox);
+                return;
+            }
+
+            string alias = (string)(kind == Screen.KeyPassword ? KeyChoiceBox : AliasBox).SelectedItem;
+            string[] existing = new[] { KeystoreService.TempPathFor(path), KeystoreService.UpdatedPathFor(path) }.Where(File.Exists).ToArray();
+            bool replace = existing.Length > 0;
+            if (replace && !await ConfirmReplace(existing)) { Show("Warn", "Cancelled. Nothing was changed.", ""); return; }
+
+            UpdateResult result = await RunAsync("Saving and comparing signatures...", Show, () =>
+            {
+                var service = new KeystoreService();
+                if (kind == Screen.Alias) return service.RenameAlias(path, password, keyPassword, alias, value, replace);
+                if (kind == Screen.KeyPassword) return service.ChangeKeyPassword(path, password, keyPassword, alias, value, replace);
+                return service.ChangeStorePassword(path, password, keyPassword, value, replace);
             });
+            if (result == null) return;
+
+            foreach (PasswordField box in new[] { CurrentBox, KeyBox, NewBox, RepeatBox, NewKeyBox, RepeatKeyBox }) box.Clear();
+            NewAliasBox.Clear();
+            ShowUpdate(kind, result, value);
+        }
+
+        // The screen after an update: proof that the signature is the same, then what was changed.
+        private void ShowUpdate(Screen kind, UpdateResult result, string newValue)
+        {
+            UpdatedPath = result.UpdatedPath;
+            lastUpdate = kind;
+            var rows = new List<string[]> { new[] { "New file", result.UpdatedPath } };
+            string title, next;
+            if (kind == Screen.Alias)
+            {
+                title = "SUCCESS - the alias was changed.";
+                next = "alias";
+                rows.Add(new[] { "Old alias", result.Alias });
+                rows.Add(new[] { "New alias", newValue.ToLowerInvariant() });
+            }
+            else if (kind == Screen.KeyPassword)
+            {
+                title = "SUCCESS - the key password was changed.";
+                next = "key password";
+                rows.Add(new[] { "Changed", "password of the key '" + result.Alias + "'" });
+                rows.Add(new[] { "Not changed", "keystore password" });
+            }
+            else
+            {
+                bool shared = KeystoreService.IsPkcs12(result.UpdatedPath);
+                title = "SUCCESS - the password was changed.";
+                next = shared ? "passwords" : "keystore password";
+                rows.Add(new[] { "Changed", shared ? "keystore password and key password (this file type uses one for both)" : "keystore password" });
+                if (!shared) rows.Add(new[] { "Not changed", "key password. To change it too, use the new file and choose Update > Key password." });
+            }
+            rows.Add(new[] { "Original", result.Comparison.FirstPath + " (not changed)" });
+            string note = "Next: point your builds at the new file and update the " + next + " there (key.properties, gradle.properties, Android Studio, CI secrets).";
+
+            Outcome signature = DescribeComparison(result.Comparison);
+            SignatureStatus.Show(signature.Tone, signature.Title, signature.Note, false);
+            string comparison = FillComparison(Get<StackPanel>("SignatureTable"), result.Comparison);
+            UpdateStatus.Show("Good", title, note, false);
+            ReportText = signature.Title + "\r\n\r\n" + comparison + "\r\n" + title + "\r\n\r\n" + FillDetails(Get<StackPanel>("UpdateDetails"), rows);
+            Open(Screen.Result, Get<Button>("ContinueButton"));
+            pages[Screen.Result].ScrollToTop();
         }
 
         protected virtual Task<bool> ConfirmReplace(string[] files)
@@ -395,112 +686,84 @@ namespace SigningKeyTool
         {
             Get<Grid>("Dialog").Visibility = Visibility.Collapsed;
             Get<Grid>("App").IsEnabled = true;
-            SaveButton.Focus();
+            if (IsUpdate(Current)) SaveButtonOf(Current).Focus();
             dialogAnswer.TrySetResult(answer);
         }
 
         // --- Results ---
 
-        // Runs keytool work off the UI thread so the window stays responsive.
-        private async Task RunAsync(string message, Func<Outcome> work)
+        // Runs keytool work off the UI thread so the window stays responsive. If it fails, shows why and returns null.
+        private async Task<T> RunAsync<T>(string message, Action<string, string, string> show, Func<T> work) where T : class
         {
             var focused = FocusManager.GetFocusedElement(this) as FrameworkElement;
             SetBusy(true);
-            Show("Accent", message);
-            Outcome outcome;
+            show("Accent", message, "");
+            T result = null;
+            string[] problem = null;
             try
             {
-                outcome = await Task.Run(work);
+                result = await Task.Run(work);
             }
             catch (Exception ex)
             {
-                string[] parts = ex.Message.Split(new[] { "\r\n" }, 2, StringSplitOptions.None);
-                outcome = new Outcome { Tone = "Bad", Title = parts[0], Note = parts.Length > 1 ? parts[1] : "" };
+                problem = ex.Message.Split(new[] { "\r\n" }, 2, StringSplitOptions.None);
             }
             SetBusy(false);
             // Disabling the boxes moved the focus away; put it back so Enter can retry.
             if (focused != null && focused.IsVisible) focused.Focus();
-
-            if (outcome.Saved)
-            {
-                foreach (PasswordField box in new[] { CurrentBox, KeyBox, NewBox, RepeatBox }) box.Clear();
-                NewAliasBox.Clear();
-            }
-            if (outcome.Keys != null)
-            {
-                AliasBox.ItemsSource = outcome.Keys.Select(k => k.Alias).ToArray();
-                if (outcome.Keys.Count == 1) AliasBox.SelectedIndex = 0;
-                ShowKey(outcome.Keys);
-            }
-            Show(outcome);
+            if (problem != null) show("Bad", problem[0], problem.Length > 1 ? problem[1] : "");
+            return result;
         }
 
         private void SetBusy(bool value)
         {
             Busy = value;
-            foreach (UIElement element in new UIElement[] { ChooseButton, BrowseButton, VerifyButton, SaveButton, CurrentBox, KeyBox, NewBox, RepeatBox, AliasBox, NewAliasBox })
-                element.IsEnabled = !value;
+            foreach (string name in new[] { "ChooseButton", "KeyCard", "CompareCard", "PasswordCard", "AliasCard", "ContinueButton" })
+                Get<UIElement>(name).IsEnabled = !value;
+            ShowFileType();
         }
 
         private void ResetResult()
         {
             AliasBox.ItemsSource = null;
-            ShowReady();
+            KeyChoiceBox.ItemsSource = null;
+            Show("Muted", "The result will appear here.", "");
             ShowKey(null);
         }
 
-        private void ShowReady() { Show("Muted", "The result will appear here."); }
-
-        private void Show(string tone, string title) { Show(new Outcome { Tone = tone, Title = title }); }
+        private void Show(string tone, string title, string note) { Show(new Outcome { Tone = tone, Title = title, Note = note }); }
 
         private void Show(Outcome outcome)
         {
-            string tone = outcome.Tone;
-            var glyph = Get<TextBlock>("StatusGlyph");
-            var spinner = Get<FrameworkElement>("Spinner");
-            glyph.Text = tone == "Good" ? CheckGlyph : tone == "Warn" ? WarningGlyph : tone == "Bad" ? ErrorGlyph : InfoGlyph;
-            glyph.SetResourceReference(TextBlock.ForegroundProperty, tone);
-            Get<Border>("StatusBack").SetResourceReference(Border.BackgroundProperty, tone == "Muted" ? "SurfaceAlt" : tone + "Soft");
-            glyph.Visibility = Busy ? Visibility.Collapsed : Visibility.Visible;
-            spinner.Visibility = Busy ? Visibility.Visible : Visibility.Collapsed;
-            Motion.Spin(spinner, Busy);
-            Status.Text = outcome.Title;
-            Status.SetResourceReference(TextBlock.ForegroundProperty, tone);
-
+            Status.Show(outcome.Tone, outcome.Title, outcome.Note, Busy);
             var details = Get<StackPanel>("Details");
-            details.Children.Clear();
-            var text = new StringBuilder();
-            foreach (string[] row in outcome.Rows)
-            {
-                details.Children.Add(row == null ? NewDivider() : NewDetail(row[0], row[1]));
-                text.AppendLine(row == null ? "" : (row[0] + ":").PadRight(14) + row[1]);
-            }
-            if (outcome.Note.Length > 0)
-            {
-                var note = new TextBlock { Text = outcome.Note, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
-                note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-                details.Children.Add(note);
-                text.AppendLine().AppendLine(outcome.Note);
-            }
-            DetailsText = text.ToString();
-            details.Visibility = details.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            CopyButton.Visibility = outcome.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-            if (tone == "Good" || tone == "Warn") Motion.Pop(Get<Grid>("StatusTile"));
-            if (tone == "Bad") Motion.Shake(Get<FrameworkElement>("ResultCard"));
+            DetailsText = FillDetails(details, outcome.Rows);
+            details.Visibility = CopyButton.Visibility = outcome.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             Motion.EnterChildren(details);
             // On a small window the result can be below the visible part.
-            if (tone != "Muted") Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => Get<FrameworkElement>("ResultCard").BringIntoView()));
+            if (outcome.Tone != "Muted") Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => Get<FrameworkElement>("ResultCard").BringIntoView()));
         }
 
-        private FrameworkElement NewDetail(string label, string value)
+        // Fills a panel with labels and values, and returns the same content as text.
+        private static string FillDetails(StackPanel panel, List<string[]> rows)
+        {
+            panel.Children.Clear();
+            var text = new StringBuilder();
+            foreach (string[] row in rows)
+            {
+                panel.Children.Add(row == null ? NewDivider() : NewDetail(row[0], row[1]));
+                text.AppendLine(row == null ? "" : (row[0] + ":").PadRight(14) + row[1]);
+            }
+            return text.ToString();
+        }
+
+        private static FrameworkElement NewDetail(string label, string value)
         {
             var row = new DockPanel { MinHeight = 40 };
             var caption = new TextBlock { Text = label, Width = 110, VerticalAlignment = VerticalAlignment.Center };
             caption.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             row.Children.Add(caption);
-            bool fingerprint = label.StartsWith("SHA");
-            if (fingerprint)
+            if (label.StartsWith("SHA"))
             {
                 var copy = new Button { ToolTip = "Copy " + label };
                 AutomationProperties.SetName(copy, "Copy " + label);
@@ -510,16 +773,32 @@ namespace SigningKeyTool
                 DockPanel.SetDock(copy, Dock.Right);
                 row.Children.Add(copy);
             }
+            row.Children.Add(NewValue(label, value));
+            return row;
+        }
+
+        // A fingerprint that only wraps after a colon. The invisible break marks would be copied along with selected
+        // text, so it cannot be selected; the copy button gives the plain value.
+        private static FrameworkElement NewFingerprint(string value)
+        {
+            var text = new TextBlock { Text = value.Replace(":", ":\u200B"), FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 6, 0, 6), VerticalAlignment = VerticalAlignment.Center };
+            text.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont");
+            AutomationProperties.SetName(text, value);
+            return text;
+        }
+
+        // Text that can be selected and copied.
+        private static TextBox NewValue(string label, string value)
+        {
             var box = new TextBox { Text = value };
             AutomationProperties.SetName(box, label);
             box.SetResourceReference(StyleProperty, "Value");
-            if (fingerprint)
+            if (label.StartsWith("SHA"))
             {
                 box.SetResourceReference(FontFamilyProperty, "MonoFont");
                 box.FontSize = 13;
             }
-            row.Children.Add(box);
-            return row;
+            return box;
         }
 
         private static FrameworkElement NewDivider()
