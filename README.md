@@ -27,7 +27,13 @@ It opens `.jks`, `.keystore`, `.p12` and `.pfx` files in JKS or PKCS12 format.
 
 The tool looks for `keytool` in `JAVA_HOME`, then in your `PATH`, then in the default Android Studio folders. The sidebar shows whether it was found. The app was developed and tested on Windows 11 with JDK 21.
 
-## Get started
+## Download
+
+**[Download SigningKeyTool.exe](https://github.com/compilage/signing-key-tool/releases/latest/download/SigningKeyTool.exe)** and double-click it. There is nothing to install.
+
+Windows may show a "Windows protected your PC" message, because the app is new and not code-signed. To continue, choose **More info > Run anyway**. Each [release](https://github.com/compilage/signing-key-tool/releases) lists the file's SHA-256 hash so you can check your download, or you can build the app yourself.
+
+## Build it yourself
 
 The app is built with the C# compiler that is included in Windows, so you don't need Visual Studio or any other download.
 
@@ -39,8 +45,6 @@ The app is built with the C# compiler that is included in Windows, so you don't 
 
 2. Double-click `build-app.bat`. It creates `SigningKeyTool.exe` in the same folder in a few seconds.
 3. Double-click `SigningKeyTool.exe`.
-
-To put it on your desktop, right-click the `.exe` and create a shortcut.
 
 ## Using the app
 
