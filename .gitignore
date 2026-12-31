@@ -5,3 +5,6 @@
 *.pfx
 key.properties
 keystore.properties
+
+# Built by build-app.bat
+SigningKeyTool.exe
