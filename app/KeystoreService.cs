@@ -42,6 +42,9 @@ namespace SigningKeyTool
                 throw new KeystoreException("Java's keytool was not found. Install a JDK or Android Studio, or set JAVA_HOME.");
         }
 
+        /// <summary>Whether Java's keytool can be found on this PC.</summary>
+        public static bool IsAvailable { get { return FindKeytool() != null; } }
+
         public static string TempPathFor(string path) { return AddSuffix(path, "_temp"); }
         public static string UpdatedPathFor(string path) { return AddSuffix(path, "_updated"); }
 
