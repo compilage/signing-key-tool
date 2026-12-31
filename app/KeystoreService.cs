@@ -1,5 +1,5 @@
-// Keystore checks and password changes, done through Java's keytool.
-// Mirrors verify-keystore.ps1 and change-keystore-password.ps1.
+// Keystore checks, password changes and alias renames, done through Java's keytool.
+// Checks and password changes mirror verify-keystore.ps1 and change-keystore-password.ps1.
 // Note: built with the compiler included in Windows, which supports C# 5 only.
 using System;
 using System.Collections.Generic;
@@ -56,6 +56,13 @@ namespace SigningKeyTool
             return null;
         }
 
+        /// <summary>Returns what is wrong with the new alias, or null if it is fine.</summary>
+        public static string CheckNewAlias(string newAlias)
+        {
+            return Regex.IsMatch(newAlias, @"\A[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9._-])?\z") ? null
+                : "The new alias can only use English letters, digits, spaces, dots, dashes and underscores, and must start with a letter or digit.";
+        }
+
         /// <summary>
         /// Checks the keystore password and returns the private keys inside. Throws if the password is
         /// wrong. keyPassword may be empty; it is only used for keys that have their own password.
@@ -66,10 +73,13 @@ namespace SigningKeyTool
         }
 
         /// <summary>
-        /// Sets newPassword on a "_temp" copy of the keystore and on every key in it, verifies the copy,
-        /// then renames it to "_updated". The original is only read. Returns the updated file's path.
+        /// Applies the changes to a "_temp" copy of the keystore, verifies the copy, then renames it to
+        /// "_updated". The original is only read. Returns the updated file's path.
+        /// newPassword (null = keep) is set on the keystore and on every key in it. newAlias (null = keep)
+        /// is given to the key named alias, which may be null when the keystore has only one key.
         /// </summary>
-        public string ChangePassword(string path, string storePassword, string keyPassword, string newPassword, bool replaceExisting)
+        public string SaveChanges(string path, string storePassword, string keyPassword,
+            string newPassword, string alias, string newAlias, bool replaceExisting)
         {
             string temp = TempPathFor(path);
             string updated = UpdatedPathFor(path);
@@ -84,7 +94,8 @@ namespace SigningKeyTool
                 List<KeyEntry> entries = OpenAndUnlock(temp, storePassword, keyPassword);
                 bool isPkcs12 = IsPkcs12(temp);
                 RequireChangeable(entries, isPkcs12);
-                SetPasswords(temp, entries, isPkcs12, storePassword, newPassword);
+                if (newAlias != null) RenameKey(temp, entries, alias, newAlias, storePassword);
+                if (newPassword != null) SetPasswords(temp, entries, isPkcs12, storePassword, newPassword);
                 RequireChanged(temp, entries, storePassword, newPassword);
 
                 if (File.Exists(updated) && replaceExisting) File.Replace(temp, updated, null);
@@ -149,6 +160,26 @@ namespace SigningKeyTool
             }
         }
 
+        // Also updates the entry in the list, so later steps and the final check expect the new alias.
+        private void RenameKey(string path, List<KeyEntry> entries, string alias, string newAlias, string storePassword)
+        {
+            List<KeyEntry> matches = entries.Where(e => e.IsPrivateKey && (alias == null || e.Alias == alias)).ToList();
+            if (matches.Count > 1) throw new KeystoreException("This file has several keys. Click Verify, then choose which one to rename.");
+            if (matches.Count == 0) throw new KeystoreException("The key '" + alias + "' was not found in this file.");
+            KeyEntry key = matches[0];
+
+            newAlias = newAlias.ToLowerInvariant();     // Java keystores store aliases in lowercase
+            if (key.Alias == newAlias) throw new KeystoreException("The new alias is the same as the current one (upper and lower case do not matter).");
+            if (entries.Any(e => e.Alias == newAlias)) throw new KeystoreException("This file already has an entry named '" + newAlias + "'.");
+
+            KeytoolResult result = Run(
+                new[] { "-changealias", "-alias", key.Alias, "-destalias", newAlias, "-keystore", path,
+                        "-storepass:env", "KS_STORE", "-keypass:env", "KS_KEY" },
+                new Dictionary<string, string> { { "KS_STORE", storePassword }, { "KS_KEY", key.Password } });
+            if (!result.Ok) throw new KeystoreException("Renaming key '" + key.Alias + "' failed: " + result.Error);
+            key.Alias = newAlias;
+        }
+
         private void SetPasswords(string path, List<KeyEntry> entries, bool isPkcs12, string oldPassword, string newPassword)
         {
             KeytoolResult result = Run(
@@ -168,17 +199,18 @@ namespace SigningKeyTool
             }
         }
 
-        private void RequireChanged(string path, List<KeyEntry> originalEntries, string oldPassword, string newPassword)
+        private void RequireChanged(string path, List<KeyEntry> expectedEntries, string oldPassword, string newPassword)
         {
-            KeytoolResult list = List(path, newPassword);
-            if (!list.Ok) throw new KeystoreException("The new password does not open the changed copy: " + list.Error);
-            if (List(path, oldPassword).Ok) throw new KeystoreException("The old password still opens the changed copy.");
-            if (Describe(ParseEntries(list.Output)) != Describe(originalEntries))
-                throw new KeystoreException("The changed copy does not contain the same keys as the original.");
+            string storePassword = newPassword ?? oldPassword;
+            KeytoolResult list = List(path, storePassword);
+            if (!list.Ok) throw new KeystoreException("The password does not open the changed copy: " + list.Error);
+            if (newPassword != null && List(path, oldPassword).Ok) throw new KeystoreException("The old password still opens the changed copy.");
+            if (Describe(ParseEntries(list.Output)) != Describe(expectedEntries))
+                throw new KeystoreException("The changed copy does not contain the expected keys.");
 
-            foreach (KeyEntry key in originalEntries.Where(e => e.IsPrivateKey))
-                if (!Unlocks(path, key.Alias, newPassword, newPassword))
-                    throw new KeystoreException("The new password does not unlock key '" + key.Alias + "' in the changed copy.");
+            foreach (KeyEntry key in expectedEntries.Where(e => e.IsPrivateKey))
+                if (!Unlocks(path, key.Alias, storePassword, newPassword ?? key.Password))
+                    throw new KeystoreException("The password does not unlock key '" + key.Alias + "' in the changed copy.");
         }
 
         private static string Describe(IEnumerable<KeyEntry> entries)

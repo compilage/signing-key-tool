@@ -32,9 +32,11 @@ namespace SigningKeyTool
         protected readonly TextBox KeyBox = new TextBox { UseSystemPasswordChar = true };
         protected readonly TextBox NewBox = new TextBox { UseSystemPasswordChar = true };
         protected readonly TextBox RepeatBox = new TextBox { UseSystemPasswordChar = true };
+        protected readonly ComboBox AliasBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        protected readonly TextBox NewAliasBox = new TextBox();
         protected readonly Button BrowseButton = new Button { Text = "&Browse..." };
         protected readonly Button VerifyButton = new Button { Text = "&Verify" };
-        protected readonly Button ChangeButton = new Button { Text = "&Change Password" };
+        protected readonly Button SaveButton = new Button { Text = "Save &Changes" };
         protected readonly CheckBox ShowBox = new CheckBox { Text = "&Show passwords" };
         protected readonly Label Status = new Label();
         protected readonly TextBox Details = new TextBox { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical };
@@ -47,7 +49,8 @@ namespace SigningKeyTool
             public Color Color;
             public string Title;
             public string Text = "";
-            public bool PasswordChanged;
+            public string[] Aliases;    // set after a successful check
+            public bool Saved;
         }
 
         public MainForm()
@@ -57,8 +60,8 @@ namespace SigningKeyTool
             Font = SystemFonts.MessageBoxFont;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(800, 520);
-            MinimumSize = new Size(560, 480);
+            ClientSize = new Size(800, 610);
+            MinimumSize = new Size(560, 540);
             StartPosition = FormStartPosition.CenterScreen;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
@@ -69,8 +72,11 @@ namespace SigningKeyTool
             AddRow("Current password", CurrentBox, ShowBox);
             AddRow("Key password (only if different)", KeyBox, VerifyButton);
             AddSeparator();
+            AddWide(new Label { Text = "Change the password, the alias, or both:", AutoSize = true, Margin = new Padding(3, 0, 3, 6) }, new RowStyle(SizeType.AutoSize));
             AddRow("New password", NewBox, null);
-            AddRow("New password again", RepeatBox, ChangeButton);
+            AddRow("New password again", RepeatBox, null);
+            AddRow("Key to rename (click Verify first)", AliasBox, null);
+            AddRow("New alias", NewAliasBox, SaveButton);
             AddSeparator();
 
             Status.AutoSize = true;
@@ -87,24 +93,24 @@ namespace SigningKeyTool
 
             BrowseButton.Click += delegate { Browse(); };
             VerifyButton.Click += async delegate { await VerifyAsync(); };
-            ChangeButton.Click += async delegate { await ChangeAsync(); };
+            SaveButton.Click += async delegate { await SaveAsync(); };
             ShowBox.CheckedChanged += delegate
             {
                 foreach (TextBox box in new[] { CurrentBox, KeyBox, NewBox, RepeatBox }) box.UseSystemPasswordChar = !ShowBox.Checked;
             };
             // A result must never stay on screen next to a file or password it does not belong to.
-            foreach (TextBox box in new[] { FileBox, CurrentBox, KeyBox }) box.TextChanged += delegate { ShowReady(); };
+            foreach (TextBox box in new[] { FileBox, CurrentBox, KeyBox }) box.TextChanged += delegate { AliasBox.Items.Clear(); ShowReady(); };
             // Scroll a long path to its end, so the file name is visible.
             FileBox.TextChanged += delegate { FileBox.Select(FileBox.TextLength, 0); FileBox.ScrollToCaret(); };
             // Enter presses the button that belongs to the box being typed in.
             foreach (TextBox box in new[] { CurrentBox, KeyBox }) box.Enter += delegate { AcceptButton = VerifyButton; };
-            foreach (TextBox box in new[] { NewBox, RepeatBox }) box.Enter += delegate { AcceptButton = ChangeButton; };
+            foreach (TextBox box in new[] { NewBox, RepeatBox, NewAliasBox }) box.Enter += delegate { AcceptButton = SaveButton; };
             // Closing halfway would leave the temp copy behind.
             FormClosing += (sender, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
             ShowReady();
         }
 
-        private void AddRow(string label, TextBox box, Control right)
+        private void AddRow(string label, Control box, Control right)
         {
             int row = table.RowCount++;
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -180,7 +186,7 @@ namespace SigningKeyTool
                 text.AppendLine();
             }
 
-            var outcome = new Outcome { Color = Good, Title = "VALID - the password is correct.", Text = text.ToString() };
+            var outcome = new Outcome { Color = Good, Title = "VALID - the password is correct.", Text = text.ToString(), Aliases = keys.Select(k => k.Alias).ToArray() };
             if (keys.Any(k => k.PasswordState == KeyPasswordState.OwnPasswordMissing))
             {
                 outcome.Color = Warning;
@@ -194,28 +200,35 @@ namespace SigningKeyTool
             return outcome;
         }
 
-        private async Task ChangeAsync()
+        private async Task SaveAsync()
         {
             if (busy || !HasFileAndPassword()) return;
-            string path = FileBox.Text, password = CurrentBox.Text, keyPassword = KeyBox.Text, newPassword = NewBox.Text;
-            string problem = KeystoreService.CheckNewPassword(newPassword, RepeatBox.Text, password);
+            string path = FileBox.Text, password = CurrentBox.Text, keyPassword = KeyBox.Text;
+            string newPassword = NewBox.TextLength + RepeatBox.TextLength > 0 ? NewBox.Text : null;
+            string newAlias = NewAliasBox.Text.Trim().Length > 0 ? NewAliasBox.Text.Trim() : null;
+            string alias = (string)AliasBox.SelectedItem;
+            if (newPassword == null && newAlias == null) { Show(Bad, "Enter a new password, a new alias, or both.", ""); NewBox.Focus(); return; }
+            string problem = newPassword == null ? null : KeystoreService.CheckNewPassword(newPassword, RepeatBox.Text, password);
             if (problem != null) { Show(Bad, problem, ""); NewBox.Focus(); return; }
+            problem = newAlias == null ? null : KeystoreService.CheckNewAlias(newAlias);
+            if (problem != null) { Show(Bad, problem, ""); NewAliasBox.Focus(); return; }
 
             string[] existing = new[] { KeystoreService.TempPathFor(path), KeystoreService.UpdatedPathFor(path) }.Where(File.Exists).ToArray();
             if (existing.Length > 0 && !ConfirmReplace(existing)) { Show(Warning, "Cancelled. Nothing was changed.", ""); return; }
 
-            await RunAsync("Changing and verifying...", () =>
+            await RunAsync("Saving and verifying...", () =>
             {
-                string updated = new KeystoreService().ChangePassword(path, password, keyPassword, newPassword, existing.Length > 0);
+                string updated = new KeystoreService().SaveChanges(path, password, keyPassword, newPassword, alias, newAlias, existing.Length > 0);
                 return new Outcome
                 {
                     Color = Good,
-                    Title = "SUCCESS - the password was changed and verified.",
-                    PasswordChanged = true,
-                    Text = "Updated key (NEW password):\r\n  " + updated
-                         + "\r\n\r\nOriginal, not changed (OLD password):\r\n  " + path
-                         + "\r\n\r\nThe keystore password and the key password are now both the new one."
-                         + "\r\nPoint your builds at the updated file and its new password"
+                    Title = "SUCCESS - the changes were saved and verified.",
+                    Saved = true,
+                    Text = "Updated key:\r\n  " + updated
+                         + "\r\n  Password: " + (newPassword == null ? "not changed" : "NEW (for both the keystore and the key)")
+                         + "\r\n  Alias:    " + (newAlias == null ? "not changed" : "NEW: " + newAlias.ToLowerInvariant())
+                         + "\r\n\r\nOriginal, not changed:\r\n  " + path
+                         + "\r\n\r\nPoint your builds at the updated file and update what changed there"
                          + "\r\n(key.properties, gradle.properties, Android Studio, CI secrets)."
                 };
             });
@@ -243,8 +256,14 @@ namespace SigningKeyTool
                 outcome = new Outcome { Color = Bad, Title = parts[0], Text = parts.Length > 1 ? parts[1] : "" };
             }
             SetBusy(false);
-            if (outcome.PasswordChanged)
-                foreach (TextBox box in new[] { CurrentBox, KeyBox, NewBox, RepeatBox }) box.Clear();
+            if (outcome.Saved)
+                foreach (TextBox box in new[] { CurrentBox, KeyBox, NewBox, RepeatBox, NewAliasBox }) box.Clear();
+            if (outcome.Aliases != null)
+            {
+                AliasBox.Items.Clear();
+                AliasBox.Items.AddRange(outcome.Aliases);
+                if (outcome.Aliases.Length == 1) AliasBox.SelectedIndex = 0;
+            }
             Show(outcome.Color, outcome.Title, outcome.Text);
         }
 
@@ -252,7 +271,7 @@ namespace SigningKeyTool
         {
             busy = value;
             UseWaitCursor = value;
-            foreach (Control control in new Control[] { BrowseButton, VerifyButton, ChangeButton, CurrentBox, KeyBox, NewBox, RepeatBox })
+            foreach (Control control in new Control[] { BrowseButton, VerifyButton, SaveButton, CurrentBox, KeyBox, NewBox, RepeatBox, AliasBox, NewAliasBox })
                 control.Enabled = !value;
         }
 
