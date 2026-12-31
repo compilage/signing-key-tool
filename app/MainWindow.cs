@@ -112,7 +112,7 @@ namespace SigningKeyTool
 
             Assembly app = Assembly.GetExecutingAssembly();
             Get<TextBlock>("VersionText").Text = "Version " + app.GetName().Version.ToString(3);
-            Get<TextBlock>("CopyrightText").Text = app.GetCustomAttribute<AssemblyCopyrightAttribute>().Copyright + ". All rights reserved.";
+            Get<TextBlock>("CopyrightText").Text = app.GetCustomAttribute<AssemblyCopyrightAttribute>().Copyright + ". Released under the MIT License.";
 
             bool java = KeystoreService.IsAvailable;
             Get<TextBlock>("JavaText").Text = java ? "Java found" : "Java not found";
